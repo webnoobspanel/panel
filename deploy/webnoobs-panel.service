@@ -1,0 +1,49 @@
+[Unit]
+Description=webnoobs hosting panel
+After=network.target
+
+[Service]
+Type=simple
+User=webnoobs
+Group=webnoobs
+WorkingDirectory=/opt/webnoobs-panel
+ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning src/server.js
+Restart=on-failure
+
+Environment=NODE_ENV=production
+Environment=PANEL_HOST=127.0.0.1
+Environment=PANEL_PORT=8443
+Environment=PANEL_TRUST_PROXY=1
+Environment=PANEL_ORIGIN=https://panel.example.com
+Environment=PANEL_DATA_DIR=/var/lib/webnoobs
+Environment=PANEL_VHOSTS_ROOT=/var/www/vhosts
+Environment=PANEL_GENERATED_DIR=/var/lib/webnoobs/generated
+
+# Sandbox: the panel needs its data dir and the vhosts tree, nothing else.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=no
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/webnoobs /var/www/vhosts
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,16 @@
+{
+  "name": "webnoobs-panel",
+  "version": "0.1.0",
+  "description": "Self-hosted hosting control panel: domains, mail, databases and files. Zero runtime dependencies.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning src/server.js",
+    "create-admin": "node --disable-warning=ExperimentalWarning scripts/create-admin.js",
+    "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.js\""
+  },
+  "license": "MIT"
+}
