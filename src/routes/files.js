@@ -1,15 +1,11 @@
 import { html } from '../lib/html.js';
-import { HttpError, redirect, send } from '../lib/http.js';
-import { domainFor, writableDomainFor } from '../lib/access.js';
-import { audit } from '../lib/audit.js';
+import { redirect, send } from '../lib/http.js';
+import { webActor } from '../lib/audit.js';
 import { setFlash } from '../lib/session.js';
-import * as files from '../lib/files.js';
-import * as v from '../lib/validate.js';
-import { docroot } from '../provision/index.js';
+import * as files from '../services/files.js';
 import { csrfField, formatBytes, formatDate, page, postButton } from '../views/layout.js';
 import { domainHead } from './domains.js';
 
-const clean = (rel) => files.segments(rel || '').join('/');
 const join = (dir, name) => (dir ? `${dir}/${name}` : name);
 const parentOf = (rel) => rel.split('/').slice(0, -1).join('/');
 const listUrl = (domain, dir) => `/domains/${domain.id}/files${dir ? `?path=${encodeURIComponent(dir)}` : ''}`;
@@ -25,12 +21,8 @@ function breadcrumbs(domain, dir) {
 export default function fileRoutes(router) {
   router.get('/domains/:id/files', ({ req, res, params, query, flash }) => {
     const user = req.session.user;
-    const domain = domainFor(user, params.id);
+    const { domain, path: dir, entries } = files.list(webActor(req), params.id, query.get('path'));
     const locked = domain.status === 'suspended' && !user.isAdmin;
-    const dir = clean(query.get('path'));
-    const root = docroot(domain.name);
-    files.ensureRoot(root);
-    const entries = files.listDir(root, dir);
 
     const body = html`
       ${domainHead(domain, 'files', user)}
@@ -83,11 +75,8 @@ export default function fileRoutes(router) {
 
   router.get('/domains/:id/files/edit', ({ req, res, params, query, flash }) => {
     const user = req.session.user;
-    const domain = domainFor(user, params.id);
+    const { domain, path: rel, contents } = files.read(webActor(req), params.id, query.get('path'));
     const locked = domain.status === 'suspended' && !user.isAdmin;
-    const rel = clean(query.get('path'));
-    if (!rel) throw new HttpError(400, 'Pick a file to edit.');
-    const contents = files.readText(docroot(domain.name), rel);
 
     const body = html`
       ${domainHead(domain, 'files', user)}
@@ -107,40 +96,24 @@ ${contents}</textarea>
   });
 
   router.post('/domains/:id/files/save', ({ req, res, params, form }) => {
-    const domain = writableDomainFor(req.session.user, params.id);
-    const rel = clean(form.path);
-    if (!rel) throw new HttpError(400, 'Pick a file to save.');
-    // Browsers submit textarea newlines as CRLF; keep files Unix-style.
-    files.writeText(docroot(domain.name), rel, String(form.contents ?? '').replace(/\r\n/g, '\n'));
-    audit(req, 'file.save', `${domain.name}/${rel}`);
+    const { path: rel } = files.write(webActor(req), params.id, form.path, String(form.contents ?? ''));
     setFlash(req.session, 'ok', `Saved ${rel}.`);
-    redirect(res, `/domains/${domain.id}/files/edit?path=${encodeURIComponent(rel)}`);
+    redirect(res, `/domains/${params.id}/files/edit?path=${encodeURIComponent(rel)}`);
   });
 
   router.post('/domains/:id/files/new', ({ req, res, params, form }) => {
-    const domain = writableDomainFor(req.session.user, params.id);
-    const rel = join(clean(form.dir), v.fileName(form.name));
-    files.writeText(docroot(domain.name), rel, '', { create: true });
-    audit(req, 'file.create', `${domain.name}/${rel}`);
-    redirect(res, `/domains/${domain.id}/files/edit?path=${encodeURIComponent(rel)}`);
+    const { path: rel } = files.createFile(webActor(req), params.id, form.dir, form.name);
+    redirect(res, `/domains/${params.id}/files/edit?path=${encodeURIComponent(rel)}`);
   });
 
   router.post('/domains/:id/files/mkdir', ({ req, res, params, form }) => {
-    const domain = writableDomainFor(req.session.user, params.id);
-    const dir = clean(form.dir);
-    const rel = join(dir, v.fileName(form.name));
-    files.makeDir(docroot(domain.name), rel);
-    audit(req, 'file.mkdir', `${domain.name}/${rel}`);
+    const { domain, path: rel } = files.makeDir(webActor(req), params.id, form.dir, form.name);
     setFlash(req.session, 'ok', `Created ${rel}/.`);
-    redirect(res, listUrl(domain, dir));
+    redirect(res, listUrl(domain, parentOf(rel)));
   });
 
   router.post('/domains/:id/files/delete', ({ req, res, params, form }) => {
-    const domain = writableDomainFor(req.session.user, params.id);
-    const rel = clean(form.path);
-    if (!rel) throw new HttpError(400, 'The web root itself cannot be deleted.');
-    files.remove(docroot(domain.name), rel);
-    audit(req, 'file.delete', `${domain.name}/${rel}`);
+    const { domain, path: rel } = files.remove(webActor(req), params.id, form.path);
     setFlash(req.session, 'ok', `Deleted ${rel}.`);
     redirect(res, listUrl(domain, parentOf(rel)));
   });

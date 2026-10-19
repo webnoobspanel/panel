@@ -8,13 +8,14 @@ const PAGE_SIZE = 50;
 export function activityTable(rows, { showUser }) {
   if (!rows.length) return html`<p class="empty">Nothing logged yet.</p>`;
   return html`<div class="table-wrap"><table>
-    <thead><tr><th>When</th>${showUser ? html`<th>User</th>` : ''}<th>Action</th><th>Target</th><th>IP</th></tr></thead>
+    <thead><tr><th>When</th>${showUser ? html`<th>User</th>` : ''}<th>Action</th><th>Target</th><th>Via</th><th>IP</th></tr></thead>
     <tbody>
       ${rows.map((r) => html`<tr class="${r.action.includes('fail') || r.action.includes('lock') || r.action.includes('rate') ? 'warn' : ''}">
         <td class="mono nowrap">${formatDate(r.created_at)}</td>
         ${showUser ? html`<td class="mono">${r.username ?? '—'}</td>` : ''}
         <td class="mono">${r.action}</td>
         <td class="mono clip">${r.target ?? ''}</td>
+        <td>${r.source === 'web' ? html`<em class="pill">web</em>` : html`<em class="pill lime">${r.source}</em>`}</td>
         <td class="mono">${r.ip}</td>
       </tr>`)}
     </tbody>

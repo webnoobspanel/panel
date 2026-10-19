@@ -18,6 +18,8 @@ import databaseRoutes from './routes/databases.js';
 import userRoutes from './routes/users.js';
 import activityRoutes from './routes/activity.js';
 import accountRoutes from './routes/account.js';
+import apiReferenceRoutes from './routes/api-reference.js';
+import { handleApi, sweepIdempotencyKeys } from './api/index.js';
 
 // ---- static files: loaded once into memory, looked up by exact name -------
 // No request path is ever joined onto the filesystem, so there is nothing to traverse.
@@ -74,7 +76,7 @@ function backPath(req) {
 export function createApp() {
   openDb();
   const router = new Router();
-  for (const register of [authRoutes, dashboardRoutes, domainRoutes, mailRoutes, fileRoutes, databaseRoutes, userRoutes, activityRoutes, accountRoutes]) {
+  for (const register of [authRoutes, dashboardRoutes, domainRoutes, mailRoutes, fileRoutes, databaseRoutes, userRoutes, activityRoutes, accountRoutes, apiReferenceRoutes]) {
     register(router);
   }
   const statics = loadStatic(path.join(config.root, 'public'));
@@ -98,6 +100,9 @@ export function createApp() {
       });
       return res.end(file.body);
     }
+
+    // The API never looks at cookies, so it skips sessions and CSRF entirely.
+    if (pathname === '/api' || pathname.startsWith('/api/')) return handleApi(req, res, url);
 
     req.session = loadSession(req);
     const match = router.match(req.method, pathname);
@@ -153,10 +158,11 @@ export function createApp() {
   };
 }
 
-function sweepSessions() {
+function sweep() {
   const t = now();
   getDb().prepare('DELETE FROM sessions WHERE last_seen < ? OR created_at < ?')
     .run(t - Math.max(config.session.idleMs, config.session.mfaPendingMs), t - config.session.absoluteMs);
+  sweepIdempotencyKeys();
 }
 
 export function start() {
@@ -182,8 +188,8 @@ export function start() {
   server.keepAliveTimeout = 5_000;
   server.maxHeadersCount = 64;
 
-  setInterval(sweepSessions, 5 * 60 * 1000).unref();
-  sweepSessions();
+  setInterval(sweep, 5 * 60 * 1000).unref();
+  sweep();
 
   server.listen(config.port, config.host, () => {
     const userCount = getDb().prepare('SELECT COUNT(*) AS n FROM users').get().n;

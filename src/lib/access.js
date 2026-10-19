@@ -26,7 +26,3 @@ export function domainsFor(user) {
     ? db.prepare(`${sql} ORDER BY d.name`).all()
     : db.prepare(`${sql} WHERE d.user_id = ? ORDER BY d.name`).all(user.id);
 }
-
-export function requireAdmin(user) {
-  if (!user.isAdmin) throw new HttpError(404, 'Not found.');
-}

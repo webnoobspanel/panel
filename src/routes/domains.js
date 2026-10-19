@@ -1,12 +1,11 @@
 import { config } from '../config.js';
-import { getDb, now, tx } from '../db.js';
+import { getDb } from '../db.js';
 import { html } from '../lib/html.js';
 import { redirect, send } from '../lib/http.js';
-import { domainFor, domainsFor, writableDomainFor } from '../lib/access.js';
-import { audit } from '../lib/audit.js';
+import { webActor } from '../lib/audit.js';
 import { setFlash } from '../lib/session.js';
-import * as v from '../lib/validate.js';
-import { createDocroot, docroot, removeDomainConfig, syncDomain } from '../provision/index.js';
+import * as domains from '../services/domains.js';
+import { docroot } from '../provision/index.js';
 import { csrfField, formatDate, page, pageHead, postButton } from '../views/layout.js';
 
 export function domainTabs(domain, active) {
@@ -32,17 +31,17 @@ export function domainHead(domain, active, user) {
 export default function domainRoutes(router) {
   router.get('/domains', ({ req, res, flash }) => {
     const user = req.session.user;
-    const domains = domainsFor(user);
+    const rows = domains.list(webActor(req));
     const body = html`
       ${pageHead('Domains', {
         intro: 'Each domain gets a web root, PHP, HTTPS and mailboxes. DNS stays with your registrar.',
         actions: html`<a class="button primary" href="/domains/new">Add a domain</a>`,
       })}
       <section class="card">
-        ${domains.length ? html`<div class="table-wrap"><table>
+        ${rows.length ? html`<div class="table-wrap"><table>
           <thead><tr><th>Domain</th>${user.isAdmin ? html`<th>Owner</th>` : ''}<th>PHP</th><th>HTTPS</th><th>Mailboxes</th><th>Status</th></tr></thead>
           <tbody>
-            ${domains.map((d) => html`<tr>
+            ${rows.map((d) => html`<tr>
               <td><a class="mono strong" href="/domains/${d.id}">${d.name}</a></td>
               ${user.isAdmin ? html`<td class="mono">${d.owner}</td>` : ''}
               <td class="mono">${d.php_version}</td>
@@ -79,35 +78,14 @@ export default function domainRoutes(router) {
   });
 
   router.post('/domains', ({ req, res, form }) => {
-    const user = req.session.user;
-    const db = getDb();
-    const name = v.domainName(form.name);
-    const php = v.oneOf(form.php_version, config.phpVersions, 'PHP version');
-    let ownerId = user.id;
-    if (user.isAdmin && form.owner_id) {
-      ownerId = v.int(form.owner_id, { min: 1, max: 1e12, label: 'owner' });
-      if (!db.prepare('SELECT 1 FROM users WHERE id = ? AND disabled = 0').get(ownerId)) throw new v.ValidationError('Pick an existing owner.');
-    }
-
-    const id = tx(() => {
-      const owner = db.prepare('SELECT max_domains, role FROM users WHERE id = ?').get(ownerId);
-      const count = db.prepare('SELECT COUNT(*) AS n FROM domains WHERE user_id = ?').get(ownerId).n;
-      if (owner.role !== 'admin' && count >= owner.max_domains) throw new v.ValidationError(`This plan allows ${owner.max_domains} domains.`);
-      if (db.prepare('SELECT 1 FROM domains WHERE name = ?').get(name)) throw new v.ValidationError('That domain is already on this server.');
-      const result = db.prepare('INSERT INTO domains (user_id, name, php_version, created_at) VALUES (?, ?, ?, ?)').run(ownerId, name, php, now());
-      return Number(result.lastInsertRowid);
-    });
-
-    createDocroot(name);
-    syncDomain(id);
-    audit(req, 'domain.create', name);
-    setFlash(req.session, 'ok', `${name} is set up. Point its DNS at ${config.serverIp} to go live.`);
-    redirect(res, `/domains/${id}`);
+    const domain = domains.create(webActor(req), form);
+    setFlash(req.session, 'ok', `${domain.name} is set up. Point its DNS at ${config.serverIp} to go live.`);
+    redirect(res, `/domains/${domain.id}`);
   });
 
   router.get('/domains/:id', ({ req, res, params, flash }) => {
     const user = req.session.user;
-    const domain = domainFor(user, params.id);
+    const domain = domains.get(webActor(req), params.id);
     const locked = domain.status === 'suspended' && !user.isAdmin;
     const body = html`
       ${domainHead(domain, 'settings', user)}
@@ -149,34 +127,24 @@ export default function domainRoutes(router) {
   });
 
   router.post('/domains/:id/settings', ({ req, res, params, form }) => {
-    const domain = writableDomainFor(req.session.user, params.id);
-    const php = v.oneOf(form.php_version, config.phpVersions, 'PHP version');
-    const ssl = v.checkbox(form.ssl_enabled);
-    const force = ssl ? v.checkbox(form.force_https) : 0;
-    getDb().prepare('UPDATE domains SET php_version = ?, ssl_enabled = ?, force_https = ? WHERE id = ?').run(php, ssl, force, domain.id);
-    syncDomain(domain.id);
-    audit(req, 'domain.settings', `${domain.name} php=${php} ssl=${ssl} force_https=${force}`);
+    // An unticked checkbox isn't submitted at all, so spell both out for the partial update.
+    domains.update(webActor(req), params.id, {
+      php_version: form.php_version,
+      ssl_enabled: form.ssl_enabled === 'on',
+      force_https: form.force_https === 'on',
+    });
     setFlash(req.session, 'ok', 'Settings saved. The config agent picks the change up within a minute.');
-    redirect(res, `/domains/${domain.id}`);
+    redirect(res, `/domains/${params.id}`);
   });
 
   router.post('/domains/:id/status', ({ req, res, params, form }) => {
-    const user = req.session.user;
-    if (!user.isAdmin) return redirect(res, '/');
-    const domain = domainFor(user, params.id);
-    const status = v.oneOf(form.status, ['active', 'suspended'], 'status');
-    getDb().prepare('UPDATE domains SET status = ? WHERE id = ?').run(status, domain.id);
-    syncDomain(domain.id);
-    audit(req, `domain.${status === 'active' ? 'unsuspend' : 'suspend'}`, domain.name);
-    setFlash(req.session, 'ok', `${domain.name} is now ${status}.`);
+    const domain = domains.setStatus(webActor(req), params.id, form.status);
+    setFlash(req.session, 'ok', `${domain.name} is now ${domain.status}.`);
     redirect(res, `/domains/${domain.id}`);
   });
 
   router.post('/domains/:id/delete', ({ req, res, params }) => {
-    const domain = writableDomainFor(req.session.user, params.id);
-    getDb().prepare('DELETE FROM domains WHERE id = ?').run(domain.id);
-    removeDomainConfig(domain.name);
-    audit(req, 'domain.delete', domain.name);
+    const domain = domains.remove(webActor(req), params.id);
     setFlash(req.session, 'ok', `${domain.name} was removed.`);
     redirect(res, '/domains');
   });

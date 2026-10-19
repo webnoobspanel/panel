@@ -4,7 +4,7 @@ import { html } from '../lib/html.js';
 import { HttpError, RateLimiter, clientIp, redirect, send } from '../lib/http.js';
 import { burnPasswordCheck, decryptSecret, sha256, verifyPassword, verifyTotp } from '../lib/crypto.js';
 import { endSession, startSession } from '../lib/session.js';
-import { audit } from '../lib/audit.js';
+import { audit, webActor } from '../lib/audit.js';
 import { bare } from '../views/layout.js';
 import { receipt } from '../views/receipt.js';
 
@@ -82,21 +82,21 @@ export default function authRoutes(router) {
     const fail = () => send(res, 401, loginPage({ error: GENERIC_FAILURE, username }));
 
     if (!ipLimiter.take(clientIp(req))) {
-      audit(req, 'login.rate_limited', username, null);
+      audit(webActor(req, null), 'login.rate_limited', username);
       return fail();
     }
 
     const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username);
     if (!user) {
       burnPasswordCheck(password);
-      audit(req, 'login.failed', username, null);
+      audit(webActor(req, null), 'login.failed', username);
       return fail();
     }
 
     const t = now();
     if (user.locked_until > t) {
       burnPasswordCheck(password);
-      audit(req, 'login.locked', username, null);
+      audit(webActor(req, null), 'login.locked', username);
       return fail();
     }
 
@@ -105,7 +105,7 @@ export default function authRoutes(router) {
       const lock = failures >= config.login.maxFailures;
       db.prepare('UPDATE users SET failed_logins = ?, locked_until = ? WHERE id = ?')
         .run(lock ? 0 : failures, lock ? t + config.login.lockMs : 0, user.id);
-      audit(req, lock ? 'login.lockout' : 'login.failed', username, null);
+      audit(webActor(req, null), lock ? 'login.lockout' : 'login.failed', username);
       return fail();
     }
 
@@ -118,7 +118,7 @@ export default function authRoutes(router) {
 
     db.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').run(t, user.id);
     startSession(req, res, user.id, 'full');
-    audit(req, 'login.success', null, { id: user.id, username: user.username });
+    audit(webActor(req, { id: user.id, username: user.username }), 'login.success');
     redirect(res, '/');
   }, { public: true });
 
@@ -134,7 +134,7 @@ export default function authRoutes(router) {
 
     if (!mfaLimiter.take(session.idHash) || !mfaLimiter.take(`ip:${clientIp(req)}`)) {
       endSession(req, res, session);
-      audit(req, 'login.2fa_rate_limited', null, session.user);
+      audit(webActor(req, session.user), 'login.2fa_rate_limited');
       throw new HttpError(429, 'Too many wrong codes. Sign in again.');
     }
 
@@ -149,24 +149,24 @@ export default function authRoutes(router) {
       if (idx !== -1) {
         codes.splice(idx, 1);
         db.prepare('UPDATE users SET recovery_codes = ? WHERE id = ?').run(JSON.stringify(codes), user.id);
-        audit(req, 'login.recovery_code_used', `${codes.length} left`, session.user);
+        audit(webActor(req, session.user), 'login.recovery_code_used', `${codes.length} left`);
         ok = true;
       }
     }
 
     if (!ok) {
-      audit(req, 'login.2fa_failed', null, session.user);
+      audit(webActor(req, session.user), 'login.2fa_failed');
       return send(res, 401, mfaPage({ error: 'That code didn’t match. Codes change every 30 seconds.' }, req));
     }
 
     db.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').run(now(), user.id);
     startSession(req, res, user.id, 'full');
-    audit(req, 'login.success', '2fa', session.user);
+    audit(webActor(req, session.user), 'login.success', '2fa');
     redirect(res, '/');
   }, { stage: 'mfa' });
 
   router.post('/logout', ({ req, res }) => {
-    audit(req, 'logout');
+    audit(webActor(req), 'logout');
     endSession(req, res, req.session);
     redirect(res, '/login');
   }, { stage: 'any' });

@@ -260,10 +260,10 @@ test('admin-created users must change their temporary password', async () => {
   await bob.post('/domains', { name: 'bob-two.com', php_version: '8.4' });
   assert.equal(getDb().prepare(`SELECT COUNT(*) AS n FROM domains d JOIN users u ON u.id = d.user_id WHERE u.username = 'bob'`).get().n, 1);
 
-  // Disabling a user kills their live sessions.
+  // Suspending a user kills their live sessions.
   const bobId = getDb().prepare(`SELECT id FROM users WHERE username = 'bob'`).get().id;
   await admin.get('/users');
-  await admin.post(`/users/${bobId}/disable`);
+  await admin.post(`/users/${bobId}/suspend`);
   assert.equal((await bob.get('/domains')).status, 303);
 });
 

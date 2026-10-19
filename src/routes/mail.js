@@ -1,21 +1,15 @@
-import { getDb, now } from '../db.js';
 import { html } from '../lib/html.js';
-import { HttpError, redirect, send } from '../lib/http.js';
-import { domainFor, writableDomainFor } from '../lib/access.js';
-import { audit } from '../lib/audit.js';
-import { hashPassword } from '../lib/crypto.js';
+import { redirect, send } from '../lib/http.js';
+import { webActor } from '../lib/audit.js';
 import { setFlash } from '../lib/session.js';
-import * as v from '../lib/validate.js';
+import * as mailboxes from '../services/mailboxes.js';
 import { csrfField, formatDate, page, postButton } from '../views/layout.js';
 import { domainHead } from './domains.js';
-
-const MAX_MAILBOXES = 100;
 
 export default function mailRoutes(router) {
   router.get('/domains/:id/mail', ({ req, res, params, flash }) => {
     const user = req.session.user;
-    const domain = domainFor(user, params.id);
-    const boxes = getDb().prepare('SELECT * FROM mailboxes WHERE domain_id = ? ORDER BY local_part').all(domain.id);
+    const { domain, boxes } = mailboxes.list(webActor(req), params.id);
     const locked = domain.status === 'suspended' && !user.isAdmin;
 
     const body = html`
@@ -65,46 +59,20 @@ export default function mailRoutes(router) {
   });
 
   router.post('/domains/:id/mail', ({ req, res, params, form }) => {
-    const domain = writableDomainFor(req.session.user, params.id);
-    const db = getDb();
-    const local = v.mailLocalPart(form.local_part);
-    const password = v.password(form.password, { username: local });
-    const quota = v.int(form.quota_mb, { min: 50, max: 102400, label: 'quota' });
-    if (db.prepare('SELECT COUNT(*) AS n FROM mailboxes WHERE domain_id = ?').get(domain.id).n >= MAX_MAILBOXES) {
-      throw new v.ValidationError(`A domain can have at most ${MAX_MAILBOXES} mailboxes.`);
-    }
-    if (db.prepare('SELECT 1 FROM mailboxes WHERE domain_id = ? AND local_part = ?').get(domain.id, local)) {
-      throw new v.ValidationError('That mailbox already exists.');
-    }
-    db.prepare('INSERT INTO mailboxes (domain_id, local_part, password_hash, quota_mb, created_at) VALUES (?, ?, ?, ?, ?)')
-      .run(domain.id, local, hashPassword(password), quota, now());
-    audit(req, 'mail.create', `${local}@${domain.name}`);
-    setFlash(req.session, 'ok', `${local}@${domain.name} is ready.`);
+    const { domain, box } = mailboxes.create(webActor(req), params.id, form);
+    setFlash(req.session, 'ok', `${box.local_part}@${domain.name} is ready.`);
     redirect(res, `/domains/${domain.id}/mail`);
   });
 
-  function mailboxIn(domain, id) {
-    const box = getDb().prepare('SELECT * FROM mailboxes WHERE id = ? AND domain_id = ?').get(id, domain.id);
-    if (!box) throw new HttpError(404, 'Not found.');
-    return box;
-  }
-
   router.post('/domains/:id/mail/:boxId/password', ({ req, res, params, form }) => {
-    const domain = writableDomainFor(req.session.user, params.id);
-    const box = mailboxIn(domain, params.boxId);
-    const password = v.password(form.password, { username: box.local_part });
-    getDb().prepare('UPDATE mailboxes SET password_hash = ? WHERE id = ?').run(hashPassword(password), box.id);
-    audit(req, 'mail.password', `${box.local_part}@${domain.name}`);
+    mailboxes.update(webActor(req), params.id, params.boxId, { password: form.password ?? '' });
     setFlash(req.session, 'ok', 'Mailbox password changed.');
-    redirect(res, `/domains/${domain.id}/mail`);
+    redirect(res, `/domains/${params.id}/mail`);
   });
 
   router.post('/domains/:id/mail/:boxId/delete', ({ req, res, params }) => {
-    const domain = writableDomainFor(req.session.user, params.id);
-    const box = mailboxIn(domain, params.boxId);
-    getDb().prepare('DELETE FROM mailboxes WHERE id = ?').run(box.id);
-    audit(req, 'mail.delete', `${box.local_part}@${domain.name}`);
+    mailboxes.remove(webActor(req), params.id, params.boxId);
     setFlash(req.session, 'ok', 'Mailbox deleted.');
-    redirect(res, `/domains/${domain.id}/mail`);
+    redirect(res, `/domains/${params.id}/mail`);
   });
 }

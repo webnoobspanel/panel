@@ -101,9 +101,11 @@ ${locations}
 
 export function syncDomain(domainId) {
   const db = getDb();
-  const domain = db.prepare('SELECT * FROM domains WHERE id = ?').get(domainId);
+  const domain = db.prepare('SELECT d.*, u.disabled AS owner_suspended FROM domains d JOIN users u ON u.id = d.user_id WHERE d.id = ?').get(domainId);
   if (!domain) return;
-  writeAtomic(within(config.generatedDir, 'nginx', `${hostname(domain.name)}.conf`), nginxConfig(domain));
+  // A suspended account takes all of its sites offline without touching each domain's own status.
+  const effective = domain.owner_suspended ? { ...domain, status: 'suspended' } : domain;
+  writeAtomic(within(config.generatedDir, 'nginx', `${hostname(domain.name)}.conf`), nginxConfig(effective));
 }
 
 export function createDocroot(domainName) {

@@ -74,7 +74,14 @@ export function int(value, { min, max, label = 'number' }) {
   return n;
 }
 
-export const checkbox = (value) => (value === 'on' || value === '1' ? 1 : 0);
+// Accepts HTML checkbox values and JSON booleans alike.
+export function bool(value, label = 'value') {
+  if (value === true || value === 1 || value === '1' || value === 'on' || value === 'true') return 1;
+  if (value === false || value === 0 || value === '0' || value === 'false' || value === undefined || value === null || value === '') return 0;
+  fail(`${label} must be true or false.`);
+}
+
+export const has = (input, key) => Object.prototype.hasOwnProperty.call(input, key) && input[key] !== undefined;
 
 export function mailLocalPart(value) {
   const v = String(value ?? '').trim().toLowerCase();

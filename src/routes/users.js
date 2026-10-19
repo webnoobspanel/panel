@@ -1,12 +1,9 @@
-import { getDb, now } from '../db.js';
+import { now } from '../db.js';
 import { html } from '../lib/html.js';
-import { HttpError, redirect, send } from '../lib/http.js';
-import { requireAdmin } from '../lib/access.js';
-import { audit } from '../lib/audit.js';
-import { generatePassword, hashPassword } from '../lib/crypto.js';
-import { revokeUserSessions, setFlash } from '../lib/session.js';
-import * as v from '../lib/validate.js';
-import { removeDomainConfig, writeDatabaseJob } from '../provision/index.js';
+import { redirect, send } from '../lib/http.js';
+import { webActor } from '../lib/audit.js';
+import { setFlash } from '../lib/session.js';
+import * as usersService from '../services/users.js';
 import { csrfField, page, pageHead, postButton, timeAgo } from '../views/layout.js';
 
 function oneTimePasswordPage(req, { title, username, password }) {
@@ -22,20 +19,9 @@ function oneTimePasswordPage(req, { title, username, password }) {
   return page(req, { title, active: 'users', body });
 }
 
-function targetUser(req, id) {
-  const row = getDb().prepare('SELECT * FROM users WHERE id = ?').get(id);
-  if (!row) throw new HttpError(404, 'Not found.');
-  if (row.id === req.session.user.id) throw new v.ValidationError('Use the Account page to change your own account.');
-  return row;
-}
-
 export default function userRoutes(router) {
   router.get('/users', ({ req, res, flash }) => {
-    requireAdmin(req.session.user);
-    const users = getDb().prepare(`
-      SELECT u.*, (SELECT COUNT(*) FROM domains d WHERE d.user_id = u.id) AS domain_count,
-        (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id AND s.stage = 'full') AS session_count
-      FROM users u ORDER BY u.role, u.username`).all();
+    const users = usersService.list(webActor(req));
     const t = now();
 
     const body = html`
@@ -50,13 +36,13 @@ export default function userRoutes(router) {
               <td class="mono">${u.domain_count}${u.role === 'customer' ? ` / ${u.max_domains}` : ''}</td>
               <td>${u.totp_enabled ? html`<em class="pill lime">on</em>` : html`<em class="pill red">off</em>`}</td>
               <td class="mono nowrap">${u.last_login_at ? timeAgo(u.last_login_at) : 'never'}</td>
-              <td>${u.disabled ? html`<em class="pill red">disabled</em>` : u.locked_until > t ? html`<em class="pill red">locked</em>` : html`<em class="pill">active</em>`}</td>
+              <td>${u.disabled ? html`<em class="pill red">suspended</em>` : u.locked_until > t ? html`<em class="pill red">locked</em>` : html`<em class="pill">active</em>`}</td>
               <td class="right nowrap">${u.id === req.session.user.id ? html`<a class="button small secondary" href="/account">You</a>` : html`
                 ${u.locked_until > t ? postButton(req, `/users/${u.id}/unlock`, 'Unlock') : ''}
                 ${postButton(req, `/users/${u.id}/reset`, 'Reset password', { confirm: `Generate a new temporary password for ${u.username}? They will be signed out everywhere.` })}
                 ${u.disabled
-                  ? postButton(req, `/users/${u.id}/enable`, 'Enable')
-                  : postButton(req, `/users/${u.id}/disable`, 'Disable', { cls: 'danger', confirm: `Disable ${u.username}? They are signed out immediately.` })}
+                  ? postButton(req, `/users/${u.id}/unsuspend`, 'Unsuspend')
+                  : postButton(req, `/users/${u.id}/suspend`, 'Suspend', { cls: 'danger', confirm: `Suspend ${u.username}? They are signed out, their API tokens stop working, and all of their sites go offline.` })}
                 ${postButton(req, `/users/${u.id}/delete`, 'Delete', { cls: 'danger', confirm: `Delete ${u.username} and ALL of their domains, mailboxes and databases?` })}`}
               </td>
             </tr>`)}
@@ -82,63 +68,33 @@ export default function userRoutes(router) {
   });
 
   router.post('/users', ({ req, res, form }) => {
-    requireAdmin(req.session.user);
-    const db = getDb();
-    const username = v.username(form.username);
-    const email = v.email(form.email);
-    const role = v.oneOf(form.role, ['customer', 'admin'], 'role');
-    const maxDomains = v.int(form.max_domains || '5', { min: 0, max: 1000, label: 'domain limit' });
-    if (db.prepare('SELECT 1 FROM users WHERE username = ?').get(username)) throw new v.ValidationError('That username is taken.');
-    const password = generatePassword(20);
-    db.prepare(`INSERT INTO users (username, email, password_hash, role, must_change_password, max_domains, created_at)
-                VALUES (?, ?, ?, ?, 1, ?, ?)`).run(username, email, hashPassword(password), role, maxDomains, now());
-    audit(req, 'user.create', `${username} (${role})`);
-    send(res, 200, oneTimePasswordPage(req, { title: 'User created', username, password }));
+    // The web form always issues a temporary password; the API can also set one.
+    const { row, password } = usersService.create(webActor(req), { username: form.username, email: form.email, role: form.role, max_domains: form.max_domains });
+    send(res, 200, oneTimePasswordPage(req, { title: 'User created', username: row.username, password }));
   });
 
   router.post('/users/:id/reset', ({ req, res, params }) => {
-    requireAdmin(req.session.user);
-    const u = targetUser(req, params.id);
-    const password = generatePassword(20);
-    getDb().prepare('UPDATE users SET password_hash = ?, must_change_password = 1, failed_logins = 0, locked_until = 0 WHERE id = ?').run(hashPassword(password), u.id);
-    revokeUserSessions(u.id);
-    audit(req, 'user.password_reset', u.username);
-    send(res, 200, oneTimePasswordPage(req, { title: 'Password reset', username: u.username, password }));
+    const { row, password } = usersService.resetPassword(webActor(req), params.id);
+    send(res, 200, oneTimePasswordPage(req, { title: 'Password reset', username: row.username, password }));
   });
 
   router.post('/users/:id/unlock', ({ req, res, params }) => {
-    requireAdmin(req.session.user);
-    const u = targetUser(req, params.id);
-    getDb().prepare('UPDATE users SET failed_logins = 0, locked_until = 0 WHERE id = ?').run(u.id);
-    audit(req, 'user.unlock', u.username);
-    setFlash(req.session, 'ok', `${u.username} is unlocked.`);
+    const row = usersService.unlock(webActor(req), params.id);
+    setFlash(req.session, 'ok', `${row.username} is unlocked.`);
     redirect(res, '/users');
   });
 
-  for (const [action, disabled] of [['disable', 1], ['enable', 0]]) {
+  for (const [action, suspended] of [['suspend', true], ['unsuspend', false]]) {
     router.post(`/users/:id/${action}`, ({ req, res, params }) => {
-      requireAdmin(req.session.user);
-      const u = targetUser(req, params.id);
-      getDb().prepare('UPDATE users SET disabled = ? WHERE id = ?').run(disabled, u.id);
-      if (disabled) revokeUserSessions(u.id);
-      audit(req, `user.${action}`, u.username);
-      setFlash(req.session, 'ok', `${u.username} is ${disabled ? 'disabled and signed out' : 'enabled again'}.`);
+      const row = usersService.setSuspended(webActor(req), params.id, suspended);
+      setFlash(req.session, 'ok', `${row.username} is ${suspended ? 'suspended, signed out and offline' : 'active again'}.`);
       redirect(res, '/users');
     });
   }
 
   router.post('/users/:id/delete', ({ req, res, params }) => {
-    requireAdmin(req.session.user);
-    const u = targetUser(req, params.id);
-    const db = getDb();
-    const domains = db.prepare('SELECT name FROM domains WHERE user_id = ?').all(u.id);
-    const databases = db.prepare('SELECT name, db_user FROM databases WHERE user_id = ?').all(u.id);
-    db.prepare('DELETE FROM users WHERE id = ?').run(u.id);
-    for (const d of domains) removeDomainConfig(d.name);
-    for (const d of databases) writeDatabaseJob('drop', { name: d.name, user: d.db_user });
-    audit(req, 'user.delete', `${u.username} (${domains.length} domains)`);
-    setFlash(req.session, 'ok', `${u.username} was deleted.`);
+    const row = usersService.remove(webActor(req), params.id);
+    setFlash(req.session, 'ok', `${row.username} was deleted.`);
     redirect(res, '/users');
   });
 }
-

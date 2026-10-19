@@ -323,3 +323,9 @@ footer { color: var(--muted); font-size: 14px; border-top: 1px solid var(--line)
   .button, .stat { transition: none; }
   .button.primary:hover, .stat:hover { transform: none; }
 }
+
+/* ---- api ------------------------------------------------------------------ */
+
+.code { margin: 0 0 16px; padding: 18px 20px; background: var(--bg); border: 1px solid var(--line-2); border-radius: 10px; overflow-x: auto; font-size: 14px; line-height: 1.6; color: var(--lime); }
+.token-form { margin-top: 22px; padding-top: 22px; border-top: 1px solid var(--line); }
+#api .hint { margin-bottom: 18px; }

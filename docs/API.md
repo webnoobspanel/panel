@@ -1,0 +1,102 @@
+# webnoobs panel API
+
+JSON over HTTPS at `/api/v1`. The web UI and the API call the same service layer, so the same permission checks, validation and audit logging apply to both. The full endpoint list is generated live at **`/api-reference`** in the panel.
+
+## Authentication
+
+Create a token under **Account → API tokens**. This requires your password, and the token is shown once.
+
+```
+Authorization: Bearer wn_…
+```
+
+- A token acts as the user who created it, with exactly that user's permissions. Billing needs an **admin** token.
+- Tokens cannot manage tokens, 2FA, passwords or sessions.
+- Restrict a token to your billing server's IPs (single addresses or CIDR ranges). A denied IP is logged as `api.ip_denied`.
+- Optional expiry in days. Revoking takes effect immediately.
+- Suspending or deleting the token's user disables the token.
+- The panel stores only a SHA-256 of the token.
+- Cookies are ignored on `/api`, and no CORS headers are sent, so browsers can't use the API cross-site.
+
+## Conventions
+
+| | |
+|---|---|
+| Request body | `Content-Type: application/json`, a JSON object, max 2 MB |
+| Success | `{"data": …}`. Create returns `201`, everything else `200` |
+| Error | `{"error": {"status": 422, "code": "validation_failed", "message": "…"}}` |
+| Timestamps | ISO 8601 UTC |
+| IDs | integers |
+| Rate limit | 300 requests/min per token, 600/min per IP → `429 rate_limited` |
+| Partial updates | `PATCH` changes only the fields you send |
+
+Error codes: `bad_request` 400, `unauthorized` 401, `forbidden` 403, `not_found` 404, `method_not_allowed` 405, `conflict` 409 (name already taken), `payload_too_large` 413, `unsupported_media_type` 415, `validation_failed` 422, `idempotency_key_reused` 422, `rate_limited` 429, `internal_error` 500.
+
+Anything you're not allowed to see returns `404`, never `403`, so IDs can't be probed.
+
+## Idempotency (use it from billing)
+
+Send `Idempotency-Key: <anything unique, ≤255 chars>` on every `POST`. If the request is retried with the same key within 24 hours:
+
+- **same body** → the first response is replayed (same status and body, header `Idempotent-Replayed: true`). Nothing is created twice, and one-time passwords come back again.
+- **different body** → `422 idempotency_key_reused`.
+
+Only successful responses are stored, encrypted at rest. A good key is `<invoice or order id>-<step>`, e.g. `order-1042-domain`.
+
+## Billing lifecycle
+
+**New order (provision)**
+
+```http
+POST /api/v1/users            Idempotency-Key: order-1042-user
+{"username": "acme", "email": "ops@acme.example", "max_domains": 3}
+→ 201 {"data": {"id": 7, …, "temporary_password": "…"}}
+
+POST /api/v1/domains          Idempotency-Key: order-1042-domain
+{"name": "acme.example", "owner_id": 7, "php_version": "8.4"}
+→ 201 {"data": {"id": 12, "server_ip": "203.0.113.10", …}}
+```
+
+Email the customer the temporary password (they must change it at first sign-in) and the DNS records to set. If you'd rather set the password yourself, pass `"password"` on user creation; then nothing is returned and no change is forced.
+
+**Plan change:** `PATCH /api/v1/users/7` with `{"max_domains": 10}`.
+
+**Overdue (suspend):** `POST /api/v1/users/7/suspend`. This signs the customer out, blocks their login and tokens, and serves `503` on all their sites. Each domain keeps its own status, so unsuspending restores exactly what was there.
+
+**Paid again:** `POST /api/v1/users/7/unsuspend`.
+
+**Cancelled (terminate):** `DELETE /api/v1/users/7` removes the user, their domains, mailboxes and databases. Web files are archived by the agent, not wiped.
+
+**Single-domain products:** suspend/unsuspend/delete one domain with `/api/v1/domains/:id/…`.
+
+## Endpoints
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/me` | token's user |
+| GET | `/server` | admin. Uptime, load, memory, versions |
+| GET, POST | `/users` | admin. POST: `username`, `email`, `role?`, `max_domains?`, `password?` |
+| GET, PATCH, DELETE | `/users/:id` | admin. PATCH: `email`, `max_domains` |
+| POST | `/users/:id/suspend`, `/unsuspend`, `/reset-password`, `/unlock` | admin |
+| GET, POST | `/domains` | `?owner_id=` filter (admin). POST: `name`, `php_version?`, `owner_id?` (admin) |
+| GET, PATCH, DELETE | `/domains/:id` | PATCH: `php_version`, `ssl_enabled`, `force_https` |
+| POST | `/domains/:id/suspend`, `/unsuspend` | admin |
+| GET, POST | `/domains/:id/mailboxes` | POST: `local_part`, `password`, `quota_mb?` |
+| GET, PATCH, DELETE | `/domains/:id/mailboxes/:boxId` | PATCH: `password`, `quota_mb` |
+| GET, DELETE | `/domains/:id/files?path=` | list folder / delete (recursive) |
+| GET, PUT | `/domains/:id/files/content` | GET `?path=`. PUT: `path`, `contents`, `create?` |
+| POST | `/domains/:id/files/directories` | `path` |
+| GET, POST | `/databases` | POST: `name`, `domain_id?`, `owner_id?` (admin). Password returned once |
+| GET, DELETE | `/databases/:id` | |
+| POST | `/databases/:id/reset-password` | new password returned once |
+| GET | `/activity?limit=&before=` | audit log; `source` is `web`, `api` or `cli` |
+
+## Example
+
+```sh
+curl https://panel.example.com/api/v1/domains \
+  -H "Authorization: Bearer $WEBNOOBS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: order-1042-domain" \
+  -d '{"name": "acme.example", "owner_id": 7}'
+```

@@ -7,11 +7,13 @@ A self-hosted hosting control panel for domains, mail, databases and files, styl
 - Zero runtime dependencies. Node.js ≥ 22.13 standard library only (`node:http`, `node:sqlite`, `node:crypto`), so there is no npm supply chain to audit.
 - Admins manage the server. Customers only see their own domains, mailboxes and databases.
 - The panel never runs shell commands and never needs root. It writes declarative config; a separate privileged agent applies it.
+- Everything is also available through a JSON API (`/api/v1`) for billing systems. See [docs/API.md](docs/API.md).
+- Supported target: **Debian 12+**.
 
 ```sh
 npm run create-admin -- admin you@example.com   # prints a one-time password
 npm start                                       # http://127.0.0.1:8443
-npm test                                        # 23 unit + end-to-end security tests
+npm test                                        # 34 unit, end-to-end and API security tests
 ```
 
 ## Features
@@ -22,8 +24,9 @@ npm test                                        # 23 unit + end-to-end security 
 | Mail | Mailboxes with quotas, password reset |
 | Databases | MySQL DB + user per database, username-prefixed. The generated password is shown once |
 | Files | Browse, create, edit text files and folders, delete. Confined to the domain's `httpdocs` |
-| Users | Create admins/customers with one-time passwords, reset, unlock, disable, delete |
-| Account | Change password, TOTP 2FA with recovery codes, see and revoke active sessions |
+| Users | Create admins/customers with one-time passwords, reset, unlock, suspend (signs out + takes sites offline), delete |
+| Account | Change password, TOTP 2FA with recovery codes, see and revoke active sessions, API tokens |
+| API | Every action above over JSON, with idempotent creates for billing retries |
 | Activity | Audit log of every sign-in attempt and change, with IP |
 
 ## Security model
@@ -53,6 +56,13 @@ npm test                                        # 23 unit + end-to-end security 
 **Authorization**
 - Every domain, mailbox, database and session lookup is scoped to its owner. Another user's ids return 404, so nothing can be enumerated. Nested resources such as mailboxes are scoped by both their own id and the parent domain id.
 - A suspended domain is read-only for its owner.
+
+**API**
+- Bearer tokens (`wn_` + 256 bits), stored as SHA-256. Creating one requires the account password, and it is shown once. Optional IP/CIDR allow-list and expiry.
+- Cookies are ignored on `/api` and no CORS headers are sent, so a browser session can't be used through it.
+- Tokens can't manage tokens, 2FA, passwords or sessions.
+- Idempotency-Key responses are stored encrypted, because they can hold one-time passwords.
+- Rate-limited per token and per IP. Every call is audited with `source = api`.
 
 **Transport and headers**
 - Refuses to listen on a public interface over plain HTTP, or without `PANEL_ORIGIN`.
@@ -115,6 +125,10 @@ HTTPS certificates can only be issued once the A/AAAA records resolve to the ser
 
 A hardened systemd unit is in `deploy/webnoobs-panel.service`.
 
+## Upgrades
+
+The schema is versioned (`PRAGMA user_version`). On start, the panel applies any pending migrations from `src/db.js` in order, each in its own transaction. It refuses to start against a database newer than the code. Released migrations are never edited; changes go in a new one.
+
 ## Known limits (read before production)
 
 - **Run behind TLS.** Behind a reverse proxy, set `PANEL_TRUST_PROXY=1` and `PANEL_ORIGIN`, and make sure the proxy *overwrites* `X-Forwarded-For`.
@@ -127,7 +141,10 @@ A hardened systemd unit is in `deploy/webnoobs-panel.service`.
 ## Layout
 
 ```
-src/server.js            HTTP pipeline: headers → host → static → session → origin/CSRF → auth → route
+src/server.js            HTTP pipeline: headers → host → static → /api (token) | session → origin/CSRF → auth → route
+src/services/            business logic + permission checks, shared by web UI, API and CLI
+src/api/                 JSON API: auth, idempotency, error format, route table
+docs/API.md              API guide for billing integration
 src/lib/                 html escaping, crypto, sessions, validation, file sandbox, audit, access control
 src/routes/              one file per section
 src/provision/           nginx config generator, DB jobs
