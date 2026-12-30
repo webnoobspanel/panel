@@ -538,6 +538,9 @@ func (a *Agent) databaseJob(raw []byte) error {
 	if _, err := run(sql, "mysql", "--batch"); err != nil {
 		return err
 	}
+	if job.Action == "drop" {
+		a.retireBackups(filepath.Join("databases", job.Name), filepath.Join("db", job.Name+".json"))
+	}
 	a.hook("database-"+job.Action, map[string]any{"name": job.Name, "user": job.User})
 	return nil
 }
@@ -750,11 +753,33 @@ func (a *Agent) removed() {
 			}
 			log.Printf("removed: %s archived to %s", name, tarball)
 		}
+		a.retireBackups(name, name+".json")
 		run("", "userdel", siteUser(name)) // fails if the site never had an account; nothing to do then
 		os.Remove(m)
 		delete(a.bad, m)
 		a.hook("domain-removed", map[string]any{"domain": name})
 	}
+}
+
+// retireBackups moves the backups of something that was deleted into the
+// archive and takes them off the panel's list. Whoever gets the same domain or
+// database name later must not be able to restore the previous owner's data.
+func (a *Agent) retireBackups(dir, status string) {
+	os.Remove(filepath.Join(a.StatusDir, "backups", status))
+	src := filepath.Join(a.BackupDir, dir)
+	if a.BackupDir == "" || !exists(src) {
+		return
+	}
+	dst := filepath.Join(a.Archive, "backups-"+filepath.Base(dir)+"-"+time.Now().UTC().Format("20060102T150405Z"))
+	if err := os.MkdirAll(a.Archive, 0o700); err == nil {
+		err = os.Rename(src, dst)
+		if err == nil {
+			return
+		}
+	}
+	// Could not be moved (another filesystem, say): gone is safer than restorable by a stranger.
+	log.Printf("backups of %s could not be archived and were deleted", dir)
+	os.RemoveAll(src)
 }
 
 // ---- scheduled tasks ------------------------------------------------------

@@ -717,3 +717,34 @@ func TestRestoreDatabase(t *testing.T) {
 		}
 	}
 }
+
+func TestDeletedThingsLoseTheirBackups(t *testing.T) {
+	a, _ := setup(t, nil)
+	a.bad = map[string]string{}
+	a.BackupDir = filepath.Join(t.TempDir(), "backups")
+	siteBackup := filepath.Join(a.BackupDir, "example.com", "2026-01-03.tar.gz")
+	dbBackup := filepath.Join(a.BackupDir, "databases", "alice_shop", "2026-01-03.sql.gz")
+	siteList := filepath.Join(a.StatusDir, "backups", "example.com.json")
+	dbList := filepath.Join(a.StatusDir, "backups", "db", "alice_shop.json")
+	for _, f := range []string{siteBackup, dbBackup, siteList, dbList, filepath.Join(a.BackupDir, "databases", "2026-01-03.sql.gz")} {
+		put(t, f, []byte("x"))
+	}
+	put(t, filepath.Join(a.Generated, "removed", "example.com.json"), []byte("{}"))
+	put(t, filepath.Join(a.Generated, "databases", "1.json"), []byte(`{"action":"drop","name":"alice_shop","user":"alice_shop"}`))
+	a.removed()
+	a.jobs("databases", a.databaseJob)
+	for _, f := range []string{siteBackup, dbBackup, siteList, dbList} {
+		if exists(f) {
+			t.Errorf("%s is still there", f)
+		}
+	}
+	kept, _ := filepath.Glob(filepath.Join(a.Archive, "backups-*", "2026-01-03.*"))
+	if len(kept) != 2 || !exists(filepath.Join(a.BackupDir, "databases", "2026-01-03.sql.gz")) {
+		t.Errorf("archive holds %q", kept)
+	}
+	// And a restore of what is gone is refused.
+	put(t, filepath.Join(a.Generated, "nginx", "example.com.conf"), golden(t, "plain.conf"))
+	if a.restoreJob([]byte(`{"domain":"example.com","day":"2026-01-03"}`)) == nil || a.restoreJob([]byte(`{"database":"alice_shop","day":"2026-01-03"}`)) == nil {
+		t.Error("restored a backup of something that was deleted")
+	}
+}

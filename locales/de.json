@@ -330,6 +330,7 @@
   "That device is signed out.": "Das Gerät wurde abgemeldet.",
   "That didn’t work.": "Das hat nicht geklappt.",
   "That domain is already on this server.": "Diese Domain gibt es auf diesem Server schon.",
+  "That domain was just removed and is still being cleared out. Try again in a minute.": "Diese Domain wurde gerade entfernt und wird noch aufgeräumt. Versuch es in einer Minute noch einmal.",
   "That file is too large.": "Die Datei ist zu groß.",
   "That forward already exists.": "Diese Weiterleitung gibt es schon.",
   "That mailbox already exists.": "Dieses Postfach gibt es schon.",

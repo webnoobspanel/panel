@@ -687,3 +687,20 @@ fn database_backups_are_listed_and_restored_only_by_their_owner() {
     assert_eq!(jobs.len(), 1);
     assert!(jobs[0].1.contains(&format!(r#""database":"{name}""#)) && jobs[0].1.contains(r#""day":"2026-01-03""#));
 }
+
+#[test]
+fn a_removed_domain_cannot_be_taken_over_before_the_agent_cleared_it() {
+    let site = site();
+    let id = with_alice_domain(&site);
+    let mut alice = site.login("alice");
+    alice.get(&format!("/domains/{id}"));
+    alice.post(&format!("/domains/{id}/delete"), &[]);
+    let mut mallory = site.login("mallory");
+    mallory.get("/domains");
+    mallory.post("/domains", &[("name", "alice-shop.com"), ("php_version", "8.3")]);
+    assert_eq!(site.count("SELECT COUNT(*) FROM domains"), 0);
+    // The agent is done: the marker is gone, the name is free again.
+    fs::remove_file(site.dir.join("generated/removed/alice-shop.com.json")).unwrap();
+    mallory.post("/domains", &[("name", "alice-shop.com"), ("php_version", "8.3")]);
+    assert_eq!(site.count("SELECT COUNT(*) FROM domains"), 1);
+}

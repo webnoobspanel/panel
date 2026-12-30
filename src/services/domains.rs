@@ -181,6 +181,10 @@ pub fn create(cx: Cx, actor: &Actor, input: &Input) -> Res<Domain> {
     if db::exists(cx.db, "SELECT 1 FROM domains WHERE name = ?", [&name])? {
         return http(409, "That domain is already on this server.");
     }
+    // Until the agent has cleared out the previous site of that name, a new owner would inherit its files and backups.
+    if cx.app.cfg.generated_dir.join("removed").join(format!("{name}.json")).exists() {
+        return http(409, "That domain was just removed and is still being cleared out. Try again in a minute.");
+    }
     db::exec(cx.db, "INSERT INTO domains (user_id, name, php_version, created_at) VALUES (?, ?, ?, ?)", params![owner_id, name, php, now()])?;
     let id = cx.db.last_insert_rowid();
 
