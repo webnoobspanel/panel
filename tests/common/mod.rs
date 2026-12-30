@@ -172,6 +172,24 @@ impl Client<'_> {
         reply
     }
 
+    /// Posts a multipart form with one file, the way a browser's file input does.
+    pub fn upload(&mut self, url: &str, fields: &[(&str, &str)], file_name: &str, contents: &[u8]) -> Reply {
+        let mut body = Vec::new();
+        let csrf = self.csrf.clone();
+        for (k, v) in [("_csrf", csrf.as_str())].iter().chain(fields) {
+            body.extend(format!("--XbX\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n").bytes());
+        }
+        body.extend(format!("--XbX\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{file_name}\"\r\nContent-Type: application/octet-stream\r\n\r\n").bytes());
+        body.extend(contents);
+        body.extend(b"\r\n--XbX--\r\n");
+        let mut req = request("POST", url);
+        req.headers.insert("cookie".into(), self.cookie.clone());
+        req.headers.insert("origin".into(), BASE.into());
+        req.headers.insert("content-type".into(), "multipart/form-data; boundary=XbX".into());
+        req.body = body;
+        Reply::from(self.site.app.handle(req))
+    }
+
     pub fn get(&mut self, url: &str) -> Reply {
         self.send("GET", url, None, Some(BASE), &[])
     }

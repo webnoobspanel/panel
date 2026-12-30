@@ -77,6 +77,8 @@ pub struct Rq<'a> {
     pub req: &'a Req,
     pub params: Params,
     pub form: Input,
+    /// The file of a multipart form, if one was sent.
+    pub upload: Option<http::Upload>,
     pub flash: Option<Flash>,
 }
 
@@ -192,15 +194,16 @@ pub(crate) fn back_path(cfg: &Config, req: &Req) -> String {
     }
 }
 
-/// Only urlencoded forms are accepted, and only up to the size limit.
-fn read_form(req: &Req) -> Res<Input> {
-    if req.content_type() != "application/x-www-form-urlencoded" {
-        return fail(415, "Unsupported content type.");
-    }
+/// Urlencoded forms, and multipart ones for file uploads, up to the size limit.
+fn read_form(req: &Req) -> Res<(Input, Option<http::Upload>)> {
     if req.too_large {
         return fail(413, "Request is too large.");
     }
-    Ok(parse_form(&req.body))
+    match req.content_type().as_str() {
+        "application/x-www-form-urlencoded" => Ok((parse_form(&req.body), None)),
+        "multipart/form-data" => http::parse_multipart(req.header("content-type"), &req.body).ok_or_else(|| Error::new(400, "The upload could not be read.")),
+        _ => fail(415, "Unsupported content type."),
+    }
 }
 
 impl App {
@@ -268,10 +271,10 @@ impl App {
         let stage = route.stage;
         let session = req.session.as_ref();
 
-        let mut form = Input::new();
+        let (mut form, mut upload) = (Input::new(), None);
         if req.is_unsafe() {
             check_origin(&self.cfg, req)?;
-            form = read_form(req)?;
+            (form, upload) = read_form(req)?;
             if stage != Stage::Public {
                 session::check_csrf(session, &form)?;
             }
@@ -299,7 +302,7 @@ impl App {
             Some(s) if req.method == "GET" && s.is_full() => session::take_flash(cx, s)?,
             _ => None,
         };
-        (route.handler)(&Rq { cx, req, params, form, flash })
+        (route.handler)(&Rq { cx, req, params, form, upload, flash })
     }
 
     fn error_response(&self, cx: Cx, req: &Req, e: Error) -> Resp {

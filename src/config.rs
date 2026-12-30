@@ -8,6 +8,8 @@ pub const LOGIN_MAX_FAILURES: i64 = 5;
 pub const LOGIN_LOCK_MS: i64 = 15 * 60 * 1000;
 pub const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_EDITABLE_FILE_BYTES: u64 = 1024 * 1024;
+/// Limit for a file uploaded or downloaded through the file manager. Larger files go over SFTP.
+pub const MAX_UPLOAD_BYTES: usize = 32 * 1024 * 1024;
 pub const PHP_VERSIONS: [&str; 4] = ["8.1", "8.2", "8.3", "8.4"];
 pub const DEFAULT_PHP: &str = "8.4";
 

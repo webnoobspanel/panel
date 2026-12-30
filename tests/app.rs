@@ -704,3 +704,42 @@ fn a_removed_domain_cannot_be_taken_over_before_the_agent_cleared_it() {
     mallory.post("/domains", &[("name", "alice-shop.com"), ("php_version", "8.3")]);
     assert_eq!(site.count("SELECT COUNT(*) FROM domains"), 1);
 }
+
+#[test]
+fn files_can_be_uploaded_and_downloaded_byte_for_byte() {
+    let site = site();
+    let id = with_alice_domain(&site);
+    let mut alice = site.login("alice");
+    let base = format!("/domains/{id}/files");
+    assert!(alice.get(&base).text.contains(r#"enctype="multipart/form-data""#));
+    // Binary on purpose, with line breaks and almost-a-boundary inside.
+    let logo: Vec<u8> = [&[0u8, 255, 13, 10][..], b"--Xb\r\n\r\nnot a part\r\n", &[0, 1, 2]].concat();
+    alice.post(&format!("{base}/mkdir"), &[("dir", ""), ("name", "img")]);
+    let r = alice.upload(&format!("{base}/upload"), &[("dir", "img")], "C:\\fakepath\\logo.png", &[1, 2, 3]);
+    assert_eq!((r.status, r.location()), (303, format!("{base}?path=img").as_str()));
+    alice.upload(&format!("{base}/upload"), &[("dir", "img")], "logo.png", &logo);
+    assert_eq!(fs::read(site.dir.join("vhosts/alice-shop.com/httpdocs/img/logo.png")).unwrap(), logo);
+    assert!(alice.get(&format!("{base}?path=img")).text.contains("download?path=img%2Flogo.png"));
+
+    let got = site.app.handle({
+        let mut req = request("GET", &format!("{base}/download?path=img/logo.png"));
+        req.headers.insert("cookie".into(), alice.cookie.clone());
+        req
+    });
+    assert_eq!((got.status, &got.body), (200, &logo));
+    assert!(got.headers.iter().any(|(k, v)| k == "Content-Disposition" && v == r#"attachment; filename="logo.png""#));
+
+    // Outside the site, bad names, no CSRF token, someone else's site: nothing is written.
+    alice.upload(&format!("{base}/upload"), &[("dir", "../..")], "x.txt", b"x");
+    alice.upload(&format!("{base}/upload"), &[("dir", "")], "..", b"x");
+    alice.upload(&format!("{base}/upload"), &[("dir", "")], "a<b>.php", b"x");
+    alice.csrf = "wrong".into();
+    assert_eq!(alice.upload(&format!("{base}/upload"), &[("dir", "")], "nocsrf.txt", b"x").status, 403);
+    let mut mallory = site.login("mallory");
+    mallory.get("/domains");
+    mallory.upload(&format!("{base}/upload"), &[("dir", "")], "evil.php", b"x");
+    assert_eq!(mallory.get(&format!("{base}/download?path=img/logo.png")).status, 404);
+    let root = site.dir.join("vhosts/alice-shop.com/httpdocs");
+    assert!(!root.join("evil.php").exists() && !root.join("nocsrf.txt").exists() && !site.dir.join("vhosts/x.txt").exists());
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 2, "only index.html and img/");
+}

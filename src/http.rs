@@ -125,6 +125,45 @@ pub fn parse_form(body: &[u8]) -> Input {
     form
 }
 
+/// A file sent with a multipart form: (file name as the browser gave it, contents).
+pub type Upload = (String, Vec<u8>);
+
+/// Parses multipart/form-data: text fields like a normal form, plus the first file.
+pub fn parse_multipart(content_type: &str, body: &[u8]) -> Option<(Input, Option<Upload>)> {
+    fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
+        hay.windows(needle.len()).position(|w| w == needle)
+    }
+    fn param(headers: &str, key: &str) -> Option<String> {
+        let start = headers.find(&format!(" {key}=\""))? + key.len() + 3;
+        Some(headers[start..].split('"').next()?.to_string())
+    }
+    let boundary = content_type.split("boundary=").nth(1)?.split(';').next()?.trim().trim_matches('"');
+    if boundary.is_empty() || boundary.len() > 70 {
+        return None;
+    }
+    let delim = format!("--{boundary}").into_bytes();
+    let (mut form, mut upload) = (Input::new(), None);
+    let mut rest = &body[find(body, &delim)? + delim.len()..];
+    while !rest.starts_with(b"--") {
+        let end = find(rest, &delim)?;
+        let part = rest[..end].strip_prefix(b"\r\n")?.strip_suffix(b"\r\n")?;
+        let split = find(part, b"\r\n\r\n")?;
+        let headers = String::from_utf8_lossy(&part[..split]).into_owned();
+        let content = &part[split + 4..];
+        let name = param(&headers, "name")?;
+        match param(&headers, "filename") {
+            Some(file) if upload.is_none() => upload = Some((file, content.to_vec())),
+            Some(_) => {}
+            None if !form.contains_key(&name) => {
+                form.insert(name, Value::String(String::from_utf8_lossy(content).into_owned()));
+            }
+            None => {}
+        }
+        rest = &rest[end + delim.len()..];
+    }
+    Some((form, upload))
+}
+
 pub fn url_encode(value: &str) -> String {
     form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }

@@ -61,11 +61,12 @@ pub fn register(r: &mut Routes) {
                 <td>{}</td>
                 <td class="mono">{}</td>
                 <td class="mono nowrap">{}</td>
-                <td class="right">{}</td>
+                <td class="right nowrap">{} {}</td>
               </tr>"#,
                     link,
                     if e.kind == "file" { format_bytes(e.size) } else { "—".into() },
                     format_date(e.mtime),
+                    (e.kind == "file").then(|| html!(r#"<a class="button small secondary" href="{}/download?path={}">Download</a>"#, base, url_encode(&rel))),
                     (!locked).then(|| post_button(rq, &format!("{base}/delete"), "Delete", Btn { cls: "danger", fields: &[("path", &rel)], confirm: &confirm }))
                 )
             })
@@ -74,7 +75,15 @@ pub fn register(r: &mut Routes) {
 
         let forms = (!locked).then(|| {
             html!(
-                r#"<div class="split even">
+                r#"<form method="post" action="{}/upload" enctype="multipart/form-data" class="card form">
+        {}
+        <input type="hidden" name="dir" value="{}">
+        <h2>Upload a file</h2>
+        <label>File <input type="file" name="file" required></label>
+        <p class="hint">Up to 32 MB. A file with the same name is replaced. For more or larger files, use SFTP.</p>
+        <div class="actions"><button class="button primary" type="submit">Upload</button></div>
+      </form>
+      <div class="split even">
         <form method="post" action="{}/new" class="card form">
           {}
           <input type="hidden" name="dir" value="{}">
@@ -90,6 +99,9 @@ pub fn register(r: &mut Routes) {
           <div class="actions"><button class="button secondary" type="submit">Create folder</button></div>
         </form>
       </div>"#,
+                base,
+                csrf_field(rq),
+                dir,
                 base,
                 csrf_field(rq),
                 dir,
@@ -157,6 +169,21 @@ pub fn register(r: &mut Routes) {
             list_url(domain.id, parent_of(&rel))
         );
         rq.page(&format!("{rel} · {}", domain.name), "domains", body)
+    });
+
+    get(r, "/domains/:id/files/download", |rq| {
+        let (rel, bytes) = files::download(rq.cx, &rq.actor(), rq.id("id"), &rq.req.query("path").unwrap_or_default())?;
+        // File names the panel accepts hold nothing that needs escaping here; anything else becomes "_".
+        let name: String = rel.rsplit('/').next().unwrap_or("file").chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
+        let mut resp = Resp::new(200, "application/octet-stream", bytes);
+        resp.headers.push(("Content-Disposition".into(), format!("attachment; filename=\"{name}\"")));
+        Ok(resp)
+    });
+
+    post(r, "/domains/:id/files/upload", |rq| {
+        let (domain, rel) = files::upload(rq.cx, &rq.actor(), rq.id("id"), &rq.f("dir"), rq.upload.as_ref())?;
+        rq.set_flash("ok", &format!("{} uploaded.", rel))?;
+        Ok(Resp::redirect(&list_url(domain.id, parent_of(&rel))))
     });
 
     post(r, "/domains/:id/files/save", |rq| {

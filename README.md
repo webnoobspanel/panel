@@ -29,7 +29,7 @@ cargo test                                                         # unit, end-t
 | Scheduled tasks | Cron jobs per domain, run as the site's own system user |
 | Languages | English and German; follows the browser language, switchable in the footer |
 | Databases | MySQL DB + user per database, username-prefixed. The generated password is shown once |
-| Files | Browse, create, edit text files and folders, delete. Confined to the domain's `httpdocs` |
+| Files | Browse, upload and download (up to 32 MB), create, edit text files and folders, delete. Confined to the domain's `httpdocs` |
 | Users | Create admins/customers with one-time passwords, reset, unlock, suspend (signs out + takes sites offline), delete |
 | Account | Change password, TOTP 2FA with recovery codes, see and revoke active sessions, API tokens |
 | API | Every action above over JSON, with idempotent creates for billing retries |
@@ -155,7 +155,7 @@ The schema is versioned (`PRAGMA user_version`). On start, the panel applies any
 
 ## Known limits (read before production)
 
-- **Run behind a TLS reverse proxy** (nginx, Caddy). The panel itself only speaks plain HTTP and has no slow-request timeouts of its own; the proxy provides both. Set `PANEL_TRUST_PROXY=1` and `PANEL_ORIGIN`, and make sure the proxy *overwrites* `X-Forwarded-For`.
+- **Run behind a TLS reverse proxy** (nginx, Caddy). The panel itself only speaks plain HTTP and has no slow-request timeouts of its own; the proxy provides both. Set `PANEL_TRUST_PROXY=1` and `PANEL_ORIGIN`, and make sure the proxy *overwrites* `X-Forwarded-For`. Allow request bodies of 33 MB there (nginx: `client_max_body_size 33m;`), or uploads in the file manager stop at the proxy's own limit.
 - **One request at a time** touches the database (a single SQLite connection). Fine for a panel; not built for hundreds of concurrent users.
 - **File manager runs as the panel user.** On a shared box, file operations should drop to each site's own system user (via the agent) so a customer with SSH can't race a directory swap between the path check and the write.
 - **Rate limits live in memory**, so they reset on restart and aren't shared between processes. Run one instance, or move them to SQLite or Redis.

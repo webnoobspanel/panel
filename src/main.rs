@@ -4,7 +4,7 @@
 use std::io::Read;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use webnoobs_panel::config::{Config, MAX_BODY_BYTES};
+use webnoobs_panel::config::{Config, MAX_BODY_BYTES, MAX_UPLOAD_BYTES};
 use webnoobs_panel::http::{Req, Resp};
 use webnoobs_panel::{crypto, db, sys, validate, App};
 
@@ -61,8 +61,10 @@ fn read_request(request: &mut tiny_http::Request) -> Req {
     // Never buffer more than the limit, whatever Content-Length claims.
     let declared = request.body_length().unwrap_or(0);
     let mut body = Vec::new();
-    let read = request.as_reader().take(MAX_BODY_BYTES as u64 + 1).read_to_end(&mut body);
-    if declared > MAX_BODY_BYTES || body.len() > MAX_BODY_BYTES || read.is_err() {
+    // Only the file manager's upload may send more than a form's worth.
+    let limit = if req.method == "POST" && req.path.ends_with("/files/upload") { MAX_UPLOAD_BYTES + 4096 } else { MAX_BODY_BYTES };
+    let read = request.as_reader().take(limit as u64 + 1).read_to_end(&mut body);
+    if declared > limit || body.len() > limit || read.is_err() {
         req.too_large = true;
         body.clear();
     }

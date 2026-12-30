@@ -52,6 +52,35 @@ pub fn create_file(cx: Cx, actor: &Actor, domain_id: i64, dir: &str, name: &str)
     write(cx, actor, domain_id, &path, Some(&Value::String(String::new())), true)
 }
 
+/// Stores an uploaded file in `dir`, replacing a file of the same name.
+pub fn upload(cx: Cx, actor: &Actor, domain_id: i64, dir: &str, upload: Option<&(String, Vec<u8>)>) -> Res<(Domain, String)> {
+    let domain = writable_domain_for(cx, &actor.user, domain_id)?;
+    let Some((name, bytes)) = upload.filter(|(name, _)| !name.is_empty()) else { return invalid("Pick a file to upload.") };
+    if bytes.len() > crate::config::MAX_UPLOAD_BYTES {
+        return http(413, "Request is too large.");
+    }
+    // Some browsers send the whole local path.
+    let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let rel = join(&clean(dir)?, &v::file_name(name)?);
+    let root = docroot(&cx.app.cfg, &domain.name)?;
+    match files::write_bytes(&root, &rel, bytes, true) {
+        Err(e) if e.status() == 409 => files::write_bytes(&root, &rel, bytes, false)?,
+        other => other?,
+    }
+    audit(cx, actor, "file.upload", Some(&format!("{}/{rel}", domain.name)))?;
+    Ok((domain, rel))
+}
+
+pub fn download(cx: Cx, actor: &Actor, domain_id: i64, path: &str) -> Res<(String, Vec<u8>)> {
+    let domain = domain_for(cx, &actor.user, domain_id)?;
+    let rel = clean(path)?;
+    if rel.is_empty() {
+        return http(400, "Pick a file.");
+    }
+    let bytes = files::read_bytes(&docroot(&cx.app.cfg, &domain.name)?, &rel)?;
+    Ok((rel, bytes))
+}
+
 pub fn make_dir(cx: Cx, actor: &Actor, domain_id: i64, dir: &str, name: &str) -> Res<(Domain, String)> {
     let domain = writable_domain_for(cx, &actor.user, domain_id)?;
     let rel = join(&clean(dir)?, &v::file_name(name)?);

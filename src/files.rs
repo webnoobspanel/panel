@@ -4,7 +4,7 @@
 //   3. the real path (symlinks resolved) must also stay under the root
 //   4. symlinks themselves are never opened, written through or followed
 
-use crate::config::MAX_EDITABLE_FILE_BYTES;
+use crate::config::{MAX_EDITABLE_FILE_BYTES, MAX_UPLOAD_BYTES};
 use crate::error::{http, Error, Res};
 use crate::validate::{file_name, rel_path};
 use std::fs;
@@ -130,11 +130,33 @@ pub fn read_text(root: &Path, rel: &str) -> Res<String> {
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-pub fn write_text(root: &Path, rel: &str, contents: &str, create: bool) -> Res<()> {
+/// The whole file, for a download.
+/// shortcut: read into memory, so capped at the upload limit; stream it if larger downloads are wanted.
+pub fn read_bytes(root: &Path, rel: &str) -> Res<Vec<u8>> {
     let file = resolve_inside(root, rel)?;
+    let mut f = open_options().read(true).open(&file).map_err(not_found("File not found."))?;
+    let st = f.metadata()?;
+    if !st.is_file() {
+        return http(400, "Only regular files can be downloaded.");
+    }
+    if st.len() > MAX_UPLOAD_BYTES as u64 {
+        return http(400, "This file is too large to download here. Use SFTP.");
+    }
+    let mut buf = Vec::with_capacity(st.len() as usize);
+    f.read_to_end(&mut buf)?;
+    Ok(buf)
+}
+
+pub fn write_text(root: &Path, rel: &str, contents: &str, create: bool) -> Res<()> {
     if contents.len() as u64 > MAX_EDITABLE_FILE_BYTES {
         return http(400, "That file is too large.");
     }
+    write_bytes(root, rel, contents.as_bytes(), create)
+}
+
+/// create: the file must not exist yet. Otherwise it must, and is replaced.
+pub fn write_bytes(root: &Path, rel: &str, contents: &[u8], create: bool) -> Res<()> {
+    let file = resolve_inside(root, rel)?;
     // No truncate flag here: we only truncate after confirming the target is a regular file.
     let mut f = open_options().write(true).create_new(create).open(&file).map_err(|e| match e.kind() {
         ErrorKind::AlreadyExists => Error::new(409, "A file with that name already exists."),
@@ -145,7 +167,7 @@ pub fn write_text(root: &Path, rel: &str, contents: &str, create: bool) -> Res<(
         return http(400, "Only regular files can be edited.");
     }
     f.set_len(0)?;
-    f.write_all(contents.as_bytes())?;
+    f.write_all(contents)?;
     Ok(())
 }
 
