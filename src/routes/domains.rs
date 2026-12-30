@@ -48,6 +48,10 @@ fn php_options(selected: &str) -> Vec<Html> {
     PHP_VERSIONS.iter().map(|p| html!("<option{}>{}</option>", on(*p == selected, " selected"), p)).collect()
 }
 
+fn mb_options(choices: &[i64], selected: i64) -> Vec<Html> {
+    choices.iter().map(|n| html!(r#"<option value="{}"{}>{} MB</option>"#, n, on(*n == selected, " selected"), n)).collect()
+}
+
 fn index(rq: &Rq) -> crate::error::Res<Resp> {
     let user = rq.user();
     let rows = domains::list(rq.cx, &rq.actor(), None)?;
@@ -205,6 +209,12 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
             <label>PHP version
               <select name="php_version">{}</select>
             </label>
+            <label>Largest upload
+              <select name="upload_mb">{}</select>
+            </label>
+            <label>PHP memory limit
+              <select name="php_memory_mb">{}</select>
+            </label>
             <label class="check"><input type="checkbox" name="ssl_enabled"{}> Serve over HTTPS (Let’s Encrypt)</label>
             <label class="check"><input type="checkbox" name="force_https"{}> Redirect all HTTP traffic to HTTPS</label>
             <div class="actions"><button class="button primary" type="submit">Save settings</button></div>
@@ -237,6 +247,8 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
         csrf_field(rq),
         on(locked, "disabled"),
         php_options(&domain.php_version),
+        mb_options(&crate::config::UPLOAD_MB, domain.upload_mb),
+        mb_options(&crate::config::PHP_MEMORY_MB, domain.php_memory_mb),
         on(domain.ssl_enabled, " checked"),
         on(domain.force_https, " checked"),
         on_server,
@@ -288,6 +300,12 @@ pub fn register(r: &mut Routes) {
         // An unticked checkbox isn't submitted at all, so spell both out for the partial update.
         let mut input = Input::new();
         input.insert("php_version".into(), json!(rq.f("php_version")));
+        // Left out of the form means unchanged.
+        for key in ["upload_mb", "php_memory_mb"] {
+            if !rq.f(key).is_empty() {
+                input.insert(key.into(), json!(rq.f(key)));
+            }
+        }
         input.insert("ssl_enabled".into(), json!(rq.f("ssl_enabled") == "on"));
         input.insert("force_https".into(), json!(rq.f("force_https") == "on"));
         domains::update(rq.cx, &rq.actor(), rq.id("id"), &input)?;

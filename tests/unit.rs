@@ -61,7 +61,7 @@ fn other_validators() {
 fn vhost_config(name: &str, php: &str, ssl: bool, force: bool, suspended: bool) -> Result<String, Error> {
     let mut cfg = Config::for_dir(std::path::Path::new("unused"));
     cfg.vhosts_root = "/var/www/vhosts".into();
-    let conf = nginx_config(&cfg, &Vhost { name, php_version: php, ssl_enabled: ssl, force_https: force, suspended })?;
+    let conf = nginx_config(&cfg, &Vhost { name, php_version: php, ssl_enabled: ssl, force_https: force, suspended, upload_mb: 32, php_memory_mb: 256 })?;
     // Path separators differ when the tests run on Windows.
     Ok(conf.replace("vhosts\\example.com\\httpdocs", "vhosts/example.com/httpdocs"))
 }

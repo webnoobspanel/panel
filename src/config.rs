@@ -12,6 +12,9 @@ pub const MAX_EDITABLE_FILE_BYTES: u64 = 1024 * 1024;
 pub const MAX_UPLOAD_BYTES: usize = 32 * 1024 * 1024;
 pub const PHP_VERSIONS: [&str; 4] = ["8.1", "8.2", "8.3", "8.4"];
 pub const DEFAULT_PHP: &str = "8.4";
+/// Largest upload a site accepts, and PHP's memory limit, in MB. The agent accepts exactly these (agent/main.go).
+pub const UPLOAD_MB: [i64; 5] = [8, 32, 64, 128, 256];
+pub const PHP_MEMORY_MB: [i64; 4] = [128, 256, 512, 1024];
 
 pub struct Config {
     pub host: String,

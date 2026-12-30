@@ -4,7 +4,7 @@
 // Every value interpolated below has already passed an allow-list validator,
 // and names are re-validated here as defense in depth.
 
-use crate::config::{Config, DEFAULT_PHP, PHP_VERSIONS};
+use crate::config::{Config, DEFAULT_PHP, PHP_VERSIONS, PHP_MEMORY_MB, UPLOAD_MB};
 use crate::crypto::encrypt_secret;
 use crate::db;
 use crate::error::{Error, Res};
@@ -56,6 +56,7 @@ const LOCATIONS: &str = r#"
     index index.php index.html;
     access_log /var/log/nginx/wn-@NAME@.access.log;
     error_log /var/log/nginx/wn-@NAME@.error.log;
+    client_max_body_size @UPLOAD@m;
 
     add_header X-Content-Type-Options nosniff always;
     add_header Referrer-Policy strict-origin-when-cross-origin always;
@@ -70,6 +71,7 @@ const LOCATIONS: &str = r#"
         try_files $uri =404;
         include fastcgi_params;
         fastcgi_param SCRIPT_FILENAME $realpath_root$fastcgi_script_name;
+        fastcgi_param PHP_ADMIN_VALUE "memory_limit=@MEMORY@M";
         fastcgi_pass unix:/run/php/php@PHP@-fpm-@NAME@.sock;
     }
 }
@@ -98,6 +100,8 @@ pub struct Vhost<'a> {
     pub ssl_enabled: bool,
     pub force_https: bool,
     pub suspended: bool,
+    pub upload_mb: i64,
+    pub php_memory_mb: i64,
 }
 
 /// The agent accepts exactly the lines this function can produce
@@ -122,19 +126,21 @@ pub fn nginx_config(cfg: &Config, d: &Vhost) -> Res<String> {
             out.push_str(LOCATIONS);
         }
     }
-    Ok(out.replace("@NAME@", &name).replace("@ROOT@", &root).replace("@PHP@", php))
+    let upload = if UPLOAD_MB.contains(&d.upload_mb) { d.upload_mb } else { 32 };
+    let memory = if PHP_MEMORY_MB.contains(&d.php_memory_mb) { d.php_memory_mb } else { 256 };
+    Ok(out.replace("@NAME@", &name).replace("@ROOT@", &root).replace("@PHP@", php).replace("@UPLOAD@", &upload.to_string()).replace("@MEMORY@", &memory.to_string()))
 }
 
 pub fn sync_domain(cx: Cx, domain_id: i64) -> Res<()> {
     let row = db::one(
         cx.db,
-        "SELECT d.name, d.php_version, d.ssl_enabled, d.force_https, d.status, u.disabled FROM domains d JOIN users u ON u.id = d.user_id WHERE d.id = ?",
+        "SELECT d.name, d.php_version, d.ssl_enabled, d.force_https, d.status, u.disabled, d.upload_mb, d.php_memory_mb FROM domains d JOIN users u ON u.id = d.user_id WHERE d.id = ?",
         [domain_id],
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, r.get::<_, bool>(3)?, r.get::<_, String>(4)?, r.get::<_, bool>(5)?)),
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, r.get::<_, bool>(3)?, r.get::<_, String>(4)?, r.get::<_, bool>(5)?, r.get::<_, i64>(6)?, r.get::<_, i64>(7)?)),
     )?;
-    let Some((name, php, ssl, force, status, owner_suspended)) = row else { return Ok(()) };
+    let Some((name, php, ssl, force, status, owner_suspended, upload_mb, php_memory_mb)) = row else { return Ok(()) };
     // A suspended account takes all of its sites offline without touching each domain's own status.
-    let vhost = Vhost { name: &name, php_version: &php, ssl_enabled: ssl, force_https: force, suspended: owner_suspended || status == "suspended" };
+    let vhost = Vhost { name: &name, php_version: &php, ssl_enabled: ssl, force_https: force, suspended: owner_suspended || status == "suspended", upload_mb, php_memory_mb };
     let conf = nginx_config(&cx.app.cfg, &vhost)?;
     let generated = &cx.app.cfg.generated_dir;
     write_atomic(&generated.join("nginx").join(format!("{}.conf", hostname(&name)?)), &conf)?;

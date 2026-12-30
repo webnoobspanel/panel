@@ -835,3 +835,25 @@ func TestPublishLogs(t *testing.T) {
 		t.Error("did not pick up the new line")
 	}
 }
+
+func TestPoolLimits(t *testing.T) {
+	a, _ := setup(t, nil)
+	put(t, filepath.Join(a.Generated, "nginx", "example.com.conf"), golden(t, "plain.conf"))
+	a.Pass()
+	pool, _ := os.ReadFile(filepath.Join(a.PHPDir, "8.3", "fpm", "pool.d", "webnoobs-example.com.conf"))
+	for _, want := range []string{"php_admin_value[upload_max_filesize] = 32M\n", "php_admin_value[post_max_size] = 32M\n", "php_admin_value[memory_limit] = 256M\n"} {
+		if strings.Count(string(pool), want) != 1 {
+			t.Errorf("pool lacks %q:\n%s", want, pool)
+		}
+	}
+	root := "/var/www/vhosts/example.com/httpdocs"
+	for _, evil := range []string{"client_max_body_size 0;", "client_max_body_size 9999m;", `fastcgi_param PHP_ADMIN_VALUE "open_basedir=/";`, `fastcgi_param PHP_ADMIN_VALUE "memory_limit=-1";`} {
+		conf := strings.Replace(string(golden(t, "plain.conf")), "client_max_body_size 32m;", evil, 1)
+		if _, _, err := validateVhost("example.com", root, []byte(conf)); err == nil {
+			t.Errorf("accepted %s", evil)
+		}
+	}
+	if poolLimits([]byte("server {\n}\n")) != "" {
+		t.Error("invented limits for an old vhost")
+	}
+}

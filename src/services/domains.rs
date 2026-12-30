@@ -20,6 +20,8 @@ pub struct Domain {
     pub force_https: bool,
     pub status: String,
     pub sftp_enabled: bool,
+    pub upload_mb: i64,
+    pub php_memory_mb: i64,
     pub created_at: i64,
     pub owner: String,
     pub mailbox_count: Option<i64>,
@@ -41,6 +43,8 @@ fn map(r: &Row) -> rusqlite::Result<Domain> {
         force_https: r.get("force_https")?,
         status: r.get("status")?,
         sftp_enabled: r.get("sftp_enabled")?,
+        upload_mb: r.get("upload_mb")?,
+        php_memory_mb: r.get("php_memory_mb")?,
         created_at: r.get("created_at")?,
         owner: r.get("owner")?,
         mailbox_count: r.get("mailbox_count").ok(),
@@ -152,6 +156,8 @@ pub fn serialize(cx: Cx, d: &Domain) -> Res<Value> {
         "ssl_enabled": d.ssl_enabled,
         "force_https": d.force_https,
         "status": d.status,
+        "upload_mb": d.upload_mb,
+        "php_memory_mb": d.php_memory_mb,
         "docroot": docroot(&cx.app.cfg, &d.name)?.display().to_string(),
         "server_ip": cx.app.cfg.server_ip,
         "created_at": iso(d.created_at),
@@ -219,7 +225,16 @@ pub fn update(cx: Cx, actor: &Actor, id: i64, input: &Input) -> Res<Domain> {
     let php = if v::has(input, "php_version") { v::one_of(&v::s(input.get("php_version")), &PHP_VERSIONS, "PHP version")? } else { domain.php_version.clone() };
     let ssl = if v::has(input, "ssl_enabled") { v::boolean(input.get("ssl_enabled"), "ssl_enabled")? } else { domain.ssl_enabled };
     let force = ssl && if v::has(input, "force_https") { v::boolean(input.get("force_https"), "force_https")? } else { domain.force_https };
-    db::exec(cx.db, "UPDATE domains SET php_version = ?, ssl_enabled = ?, force_https = ? WHERE id = ?", params![php, ssl, force, domain.id])?;
+    let pick = |key: &str, allowed: &[i64], current: i64| -> Res<i64> {
+        if !v::has(input, key) {
+            return Ok(current);
+        }
+        let n = input.get(key).and_then(|x| x.as_i64().or_else(|| x.as_str()?.parse().ok()));
+        n.filter(|n| allowed.contains(n)).ok_or_else(|| crate::error::Error::new(422, format!("{key} must be one of {allowed:?}.")))
+    };
+    let upload = pick("upload_mb", &crate::config::UPLOAD_MB, domain.upload_mb)?;
+    let memory = pick("php_memory_mb", &crate::config::PHP_MEMORY_MB, domain.php_memory_mb)?;
+    db::exec(cx.db, "UPDATE domains SET php_version = ?, ssl_enabled = ?, force_https = ?, upload_mb = ?, php_memory_mb = ? WHERE id = ?", params![php, ssl, force, upload, memory, domain.id])?;
     sync_domain(cx, domain.id)?;
     audit(cx, actor, "domain.settings", Some(&format!("{} php={php} ssl={} force_https={}", domain.name, ssl as u8, force as u8)))?;
     domain_for(cx, &actor.user, id)

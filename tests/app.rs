@@ -805,3 +805,20 @@ fn site_logs_are_shown_to_the_owner_only_and_never_as_markup() {
     // The vhost names exactly the files the agent reads.
     assert!(site.generated("nginx")[0].1.contains("access_log /var/log/nginx/wn-alice-shop.com.access.log;"));
 }
+
+#[test]
+fn php_limits_are_one_of_the_offered_choices_and_reach_the_vhost() {
+    let site = site();
+    let id = with_alice_domain(&site);
+    let mut alice = site.login("alice");
+    let page = alice.get(&format!("/domains/{id}")).text;
+    assert!(page.contains(r#"<option value="32" selected>32 MB</option>"#) && page.contains(r#"<option value="256" selected>256 MB</option>"#));
+    let save = |alice: &mut Client, upload: &str, memory: &str| alice.post(&format!("/domains/{id}/settings"), &[("php_version", "8.3"), ("upload_mb", upload), ("php_memory_mb", memory)]);
+    save(&mut alice, "128", "512");
+    let conf = &site.generated("nginx")[0].1;
+    assert!(conf.contains("client_max_body_size 128m;") && conf.contains(r#"fastcgi_param PHP_ADMIN_VALUE "memory_limit=512M";"#));
+    for (upload, memory) in [("9999", "512"), ("128", "-1"), ("128m; evil", "512"), ("", "512")] {
+        save(&mut alice, upload, memory);
+    }
+    assert_eq!((site.count("SELECT upload_mb FROM domains"), site.count("SELECT php_memory_mb FROM domains")), (128, 512));
+}
