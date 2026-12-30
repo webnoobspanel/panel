@@ -1,0 +1,350 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+// Sealed by the panel's encryptSecret with PANEL_SECRET=test.
+const sealed = "v1.IEcX7qdy1-pSp2wZ.XB-5yFujNh2v7sx0JZai3Q.zPcn6Ezp6CLHjLQ"
+const sealedPlain = "Abc-123_x.Y"
+
+const root = "/var/www/vhosts/example.com/httpdocs"
+
+func golden(t *testing.T, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// setup returns an agent on temp dirs and the list of commands it ran.
+// fail maps a command prefix to an error.
+func setup(t *testing.T, fail map[string]error) (*Agent, *[]string) {
+	t.Helper()
+	t.Setenv("PANEL_SECRET", "test")
+	d := t.TempDir()
+	a := &Agent{
+		Generated: filepath.Join(d, "generated"), Vhosts: "/var/www/vhosts", NginxDir: filepath.Join(d, "nginx"),
+		PHPDir: filepath.Join(d, "php"), LEDir: filepath.Join(d, "le"), Archive: filepath.Join(d, "archive"),
+		Plugins: filepath.Join(d, "plugins"), MailDir: filepath.Join(d, "mail"), WebUser: "www-data",
+	}
+	for _, v := range []string{"8.2", "8.3"} {
+		os.MkdirAll(filepath.Join(a.PHPDir, v, "fpm", "pool.d"), 0o755)
+	}
+	os.MkdirAll(a.NginxDir, 0o755)
+	var calls []string
+	old := run
+	run = func(stdin, name string, args ...string) (string, error) {
+		call := strings.Join(append([]string{filepath.Base(name)}, args...), " ")
+		calls = append(calls, call)
+		for prefix, err := range fail {
+			if strings.HasPrefix(call, prefix) {
+				return "", err
+			}
+		}
+		if name == "openssl" {
+			return "$6$salt$hash-of-" + strings.TrimSpace(stdin) + "\n", nil
+		}
+		if name == "mysql" {
+			calls = append(calls, stdin)
+		}
+		return "", nil
+	}
+	t.Cleanup(func() { run = old })
+	return a, &calls
+}
+
+func put(t *testing.T, file string, content []byte) {
+	t.Helper()
+	if err := writeAtomic(file, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func ran(calls *[]string, prefix string) bool {
+	for _, c := range *calls {
+		if strings.HasPrefix(c, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestValidHostname(t *testing.T) {
+	for v, want := range map[string]bool{
+		"example.com": true, "a-b.example.co.uk": true, "xn--bcher-kva.example": true,
+		"example": false, "-a.com": false, "a..com": false, "a.c": false, "Example.com": false,
+		"a.com;": false, "../etc.com": false, "a b.com": false, "example.123": false,
+	} {
+		if validHostname(v) != want {
+			t.Errorf("validHostname(%q) = %v", v, !want)
+		}
+	}
+}
+
+func TestValidateVhost(t *testing.T) {
+	for file, want := range map[string]struct {
+		php string
+		ssl bool
+	}{"plain.conf": {"8.3", false}, "ssl.conf": {"8.2", true}, "force-https.conf": {"8.4", true}, "suspended.conf": {"", false}} {
+		php, ssl, err := validateVhost("example.com", root, golden(t, file))
+		if err != nil || php != want.php || ssl != want.ssl {
+			t.Errorf("%s: php=%q ssl=%v err=%v", file, php, ssl, err)
+		}
+	}
+	plain := string(golden(t, "plain.conf"))
+	for _, evil := range []string{
+		strings.Replace(plain, "index index.php index.html;", "include /etc/shadow;", 1),
+		strings.Replace(plain, root, "/", 1),
+		strings.Replace(plain, "www.example.com", "bank.example", 1),
+		strings.Replace(plain, "php8.3-fpm-example.com.sock", "php8.3-fpm-other.com.sock", 1),
+		plain + "server { listen 80; server_name x.example; location / { proxy_pass http://127.0.0.1:1; } }\n",
+	} {
+		if _, _, err := validateVhost("example.com", root, []byte(evil)); err == nil {
+			t.Errorf("accepted:\n%s", evil)
+		}
+	}
+	// A config for one domain is never valid under another domain's file name.
+	if _, _, err := validateVhost("other.com", "/var/www/vhosts/other.com/httpdocs", []byte(plain)); err == nil {
+		t.Error("accepted another domain's config")
+	}
+}
+
+func TestOpen(t *testing.T) {
+	a, _ := setup(t, nil)
+	if got, err := a.open(sealed); err != nil || got != sealedPlain {
+		t.Fatalf("open = %q, %v", got, err)
+	}
+	if _, err := a.open(sealed[:len(sealed)-2] + "AA"); err == nil {
+		t.Error("tampered secret was accepted")
+	}
+	for _, bad := range []string{"", "v2.a.b.c", "v1..."} {
+		if _, err := a.open(bad); err == nil {
+			t.Errorf("open(%q) succeeded", bad)
+		}
+	}
+}
+
+func TestDatabaseSQL(t *testing.T) {
+	sql, err := databaseSQL("create", "bob_shop", "bob_shop", "Secret-123")
+	if err != nil || !strings.Contains(sql, "ON `bob\\_shop`.* TO 'bob_shop'@'localhost'") || !strings.Contains(sql, "CREATE DATABASE IF NOT EXISTS `bob_shop`") {
+		t.Errorf("create: %v\n%s", err, sql)
+	}
+	if sql, err := databaseSQL("drop", "bob_shop", "bob_shop", ""); err != nil || !strings.Contains(sql, "DROP USER IF EXISTS") {
+		t.Errorf("drop: %v", err)
+	}
+	for _, c := range [][4]string{
+		{"create", "a`; DROP DATABASE mysql; --", "bob", "Secret-123"},
+		{"create", "bob", "bob'@'%", "Secret-123"},
+		{"password", "bob", "bob", "x' OR '1"},
+		{"create", "bob", "bob", ""},
+		{"truncate", "bob", "bob", "Secret-123"},
+	} {
+		if _, err := databaseSQL(c[0], c[1], c[2], c[3]); err == nil {
+			t.Errorf("accepted %v", c)
+		}
+	}
+}
+
+func TestNginxLifecycle(t *testing.T) {
+	a, calls := setup(t, nil)
+	src := filepath.Join(a.Generated, "nginx", "example.com.conf")
+	pool := func(v string) string { return filepath.Join(a.PHPDir, v, "fpm", "pool.d", "webnoobs-example.com.conf") }
+
+	put(t, src, golden(t, "plain.conf"))
+	a.Pass()
+	if got, _ := os.ReadFile(a.vhostFile("example.com")); string(got) != string(golden(t, "plain.conf")) {
+		t.Fatal("vhost not installed")
+	}
+	if p, _ := os.ReadFile(pool("8.3")); !strings.Contains(string(p), "listen = /run/php/php8.3-fpm-example.com.sock") {
+		t.Fatalf("pool: %s", p)
+	}
+	if !ran(calls, "nginx -t") || !ran(calls, "systemctl reload nginx") || !ran(calls, "systemctl reload php8.3-fpm") {
+		t.Fatalf("calls: %v", *calls)
+	}
+
+	// Nothing changed: nothing runs.
+	*calls = nil
+	a.Pass()
+	if len(*calls) != 0 {
+		t.Fatalf("idle pass ran %v", *calls)
+	}
+
+	// An invalid file is refused and the working config stays.
+	put(t, src, []byte("server { root /; }\n"))
+	a.Pass()
+	if got, _ := os.ReadFile(a.vhostFile("example.com")); string(got) != string(golden(t, "plain.conf")) || len(*calls) != 0 {
+		t.Fatal("invalid config touched the system")
+	}
+
+	// PHP version change moves the pool. The certificate is there, so no certbot.
+	put(t, filepath.Join(a.LEDir, "live", "example.com", "fullchain.pem"), nil)
+	put(t, src, golden(t, "ssl.conf"))
+	a.Pass()
+	if exists(pool("8.3")) || !exists(pool("8.2")) || ran(calls, "certbot") {
+		t.Fatalf("pool not moved; calls: %v", *calls)
+	}
+
+	// PHP 8.4 is not installed here: refused, old config stays.
+	put(t, src, golden(t, "force-https.conf"))
+	a.Pass()
+	if got, _ := os.ReadFile(a.vhostFile("example.com")); string(got) != string(golden(t, "ssl.conf")) {
+		t.Fatal("config for a missing PHP version was applied")
+	}
+
+	// Suspended: PHP pool goes away.
+	put(t, src, golden(t, "suspended.conf"))
+	a.Pass()
+	if exists(pool("8.2")) {
+		t.Fatal("suspended site kept its pool")
+	}
+
+	// Domain deleted in the panel.
+	os.Remove(src)
+	a.Pass()
+	if exists(a.vhostFile("example.com")) {
+		t.Fatal("vhost not removed")
+	}
+}
+
+func TestNginxTestFailureRollsBack(t *testing.T) {
+	a, _ := setup(t, map[string]error{"nginx -t": errors.New("emerg")})
+	put(t, a.vhostFile("example.com"), []byte("old"))
+	put(t, filepath.Join(a.Generated, "nginx", "example.com.conf"), golden(t, "plain.conf"))
+	a.Pass()
+	if got, _ := os.ReadFile(a.vhostFile("example.com")); string(got) != "old" {
+		t.Fatalf("not rolled back: %s", got)
+	}
+}
+
+func TestCertificate(t *testing.T) {
+	a, calls := setup(t, nil)
+	put(t, filepath.Join(a.Generated, "nginx", "example.com.conf"), golden(t, "ssl.conf"))
+	a.Pass()
+	if !ran(calls, "certbot certonly --webroot -w "+root+" -d example.com -d www.example.com") {
+		t.Fatalf("calls: %v", *calls)
+	}
+
+	// certbot fails: nothing stays installed.
+	b, calls := setup(t, map[string]error{"certbot": errors.New("dns")})
+	put(t, filepath.Join(b.Generated, "nginx", "example.com.conf"), golden(t, "ssl.conf"))
+	b.Pass()
+	if exists(b.vhostFile("example.com")) {
+		t.Fatal("vhost installed without a certificate")
+	}
+}
+
+func TestDatabaseJob(t *testing.T) {
+	a, calls := setup(t, nil)
+	job := filepath.Join(a.Generated, "databases", "1-create-bob_shop.json")
+	put(t, job, []byte(`{"action":"create","name":"bob_shop","user":"bob_shop","password":"`+sealed+`","at":"x"}`))
+	bad := filepath.Join(a.Generated, "databases", "2-create-x.json")
+	put(t, bad, []byte(`{"action":"create","name":"x; DROP","user":"x","password":"`+sealed+`"}`))
+	a.Pass()
+	if !ran(calls, "CREATE DATABASE IF NOT EXISTS `bob_shop`") || !strings.Contains(strings.Join(*calls, "\n"), "IDENTIFIED BY '"+sealedPlain+"'") {
+		t.Fatalf("calls: %v", *calls)
+	}
+	if exists(job) || exists(bad) || !exists(bad+".failed") {
+		t.Fatal("job files not settled")
+	}
+}
+
+func TestMailJob(t *testing.T) {
+	a, calls := setup(t, nil)
+	n := 0
+	job := func(body string) {
+		n++
+		put(t, filepath.Join(a.Generated, "mail", string(rune('0'+n))+".json"), []byte(body))
+		a.Pass()
+	}
+	job(`{"action":"set","address":"info@example.com","password":"` + sealed + `","quota_mb":1024}`)
+	passwd, _ := os.ReadFile(filepath.Join(a.MailDir, "passwd"))
+	if string(passwd) != "info@example.com:{SHA512-CRYPT}$6$salt$hash-of-"+sealedPlain+"::::::userdb_quota_rule=*:storage=1024M\n" {
+		t.Fatalf("passwd: %s", passwd)
+	}
+	if m, _ := os.ReadFile(filepath.Join(a.MailDir, "mailboxes")); string(m) != "info@example.com example.com/info/\n" || !ran(calls, "postmap") {
+		t.Fatalf("mailboxes: %s", m)
+	}
+
+	// Quota change without a password keeps the hash.
+	job(`{"action":"set","address":"info@example.com","password":null,"quota_mb":50}`)
+	passwd, _ = os.ReadFile(filepath.Join(a.MailDir, "passwd"))
+	if !strings.Contains(string(passwd), "hash-of-"+sealedPlain+"::::::userdb_quota_rule=*:storage=50M") {
+		t.Fatalf("passwd: %s", passwd)
+	}
+
+	job(`{"action":"set","address":"evil:x@example.com","password":"` + sealed + `","quota_mb":1}`)
+	job(`{"action":"delete","address":"info@example.com"}`)
+	if passwd, _ = os.ReadFile(filepath.Join(a.MailDir, "passwd")); len(passwd) != 0 {
+		t.Fatalf("passwd: %s", passwd)
+	}
+}
+
+func TestRemovedKeepsReaddedDomain(t *testing.T) {
+	a, calls := setup(t, nil)
+	marker := filepath.Join(a.Generated, "removed", "example.com.json")
+	put(t, marker, []byte("{}"))
+	put(t, filepath.Join(a.Generated, "nginx", "example.com.conf"), golden(t, "plain.conf"))
+	a.Pass()
+	if exists(marker) || ran(calls, "tar") {
+		t.Fatal("re-added domain was archived")
+	}
+}
+
+func TestRemovedArchives(t *testing.T) {
+	a, calls := setup(t, nil)
+	a.Vhosts = filepath.Join(t.TempDir(), "vhosts")
+	site := filepath.Join(a.Vhosts, "example.com")
+	put(t, filepath.Join(site, "httpdocs", "index.html"), []byte("hi"))
+	marker := filepath.Join(a.Generated, "removed", "example.com.json")
+	put(t, marker, []byte("{}"))
+	a.Pass()
+	if exists(site) || exists(marker) || !ran(calls, "tar -czf") {
+		t.Fatalf("not archived; calls: %v", *calls)
+	}
+
+	// If the archive cannot be written, the site is kept.
+	b, _ := setup(t, map[string]error{"tar": errors.New("disk full")})
+	b.Vhosts = filepath.Join(t.TempDir(), "vhosts")
+	site = filepath.Join(b.Vhosts, "example.com")
+	put(t, filepath.Join(site, "httpdocs", "index.html"), []byte("hi"))
+	put(t, filepath.Join(b.Generated, "removed", "example.com.json"), []byte("{}"))
+	b.Pass()
+	if !exists(site) {
+		t.Fatal("site deleted without an archive")
+	}
+}
+
+func TestPlugins(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs unix file modes")
+	}
+	a, calls := setup(t, nil)
+	os.MkdirAll(a.Plugins, 0o755)
+	os.WriteFile(filepath.Join(a.Plugins, "dns"), []byte("#!/bin/sh\n"), 0o755)
+	os.WriteFile(filepath.Join(a.Plugins, "cron"), []byte("#!/bin/sh\n"), 0o777)
+	os.Chmod(filepath.Join(a.Plugins, "cron"), 0o777)
+	dns := filepath.Join(a.Generated, "dns", "1.json")
+	cron := filepath.Join(a.Generated, "cron", "1.json")
+	orphan := filepath.Join(a.Generated, "nobody", "1.json")
+	for _, f := range []string{dns, cron, orphan} {
+		put(t, f, []byte(`{"password":"`+sealed+`"}`))
+	}
+	a.Pass()
+	if exists(dns) || !ran(calls, "dns") {
+		t.Fatalf("dns plugin did not run: %v", *calls)
+	}
+	if !exists(cron+".failed") || ran(calls, "cron") {
+		t.Fatal("world-writable plugin ran")
+	}
+	if !exists(orphan) {
+		t.Fatal("job without a plugin must stay queued")
+	}
+}

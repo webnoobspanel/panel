@@ -1,0 +1,27 @@
+[Unit]
+Description=webnoobs agent (applies panel changes to the system)
+After=network.target nginx.service mariadb.service
+
+[Service]
+Type=simple
+# Root on purpose: it reloads nginx/PHP-FPM, runs certbot and manages MySQL users.
+User=root
+ExecStart=/usr/local/sbin/webnoobs-agent \
+  -generated /var/lib/webnoobs/generated \
+  -vhosts /var/www/vhosts \
+  -key /var/lib/webnoobs/secret.key \
+  -acme-email admin@example.com
+Restart=on-failure
+RestartSec=5
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictRealtime=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

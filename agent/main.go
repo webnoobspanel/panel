@@ -1,0 +1,658 @@
+// webnoobs-agent: the one privileged component. It watches the directory the
+// panel writes into, treats every file there as untrusted input, re-validates
+// it and applies it to the system (nginx, PHP-FPM, certbot, MySQL, mail).
+// Anything it does not know is handed to a plugin (see README.md).
+package main
+
+import (
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+)
+
+type Agent struct {
+	Generated, Vhosts, KeyFile, NginxDir, PHPDir, LEDir, Archive, Plugins, MailDir, ACMEEmail, WebUser string
+
+	bad      map[string]string // input path -> content that already failed, so a broken file is logged once
+	badSince time.Time
+}
+
+// run executes a command without a shell. Tests replace it.
+var run = func(stdin, name string, args ...string) (string, error) {
+	cmd := exec.Command(name, args...)
+	cmd.Stdin = strings.NewReader(stdin)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return string(out), fmt.Errorf("%s: %w: %s", name, err, strings.TrimSpace(string(out)))
+	}
+	return string(out), nil
+}
+
+func main() {
+	a := &Agent{}
+	flag.StringVar(&a.Generated, "generated", "/var/lib/webnoobs/generated", "directory the panel writes into (PANEL_GENERATED_DIR)")
+	flag.StringVar(&a.Vhosts, "vhosts", "/var/www/vhosts", "web root of all sites (PANEL_VHOSTS_ROOT)")
+	flag.StringVar(&a.KeyFile, "key", "/var/lib/webnoobs/secret.key", "panel secret key; PANEL_SECRET in the environment wins")
+	flag.StringVar(&a.NginxDir, "nginx-dir", "/etc/nginx/sites-enabled", "where vhost files are installed")
+	flag.StringVar(&a.PHPDir, "php-dir", "/etc/php", "PHP config root, one directory per version")
+	flag.StringVar(&a.LEDir, "letsencrypt-dir", "/etc/letsencrypt", "certbot config directory")
+	flag.StringVar(&a.Archive, "archive", "/var/lib/webnoobs/archive", "where removed sites are archived")
+	flag.StringVar(&a.Plugins, "plugins", "/etc/webnoobs/plugins", "plugin directory")
+	flag.StringVar(&a.MailDir, "mail-dir", "/etc/webnoobs/mail", "where the Dovecot/Postfix maps are written")
+	flag.StringVar(&a.ACMEEmail, "acme-email", "", "contact address for Let's Encrypt")
+	flag.StringVar(&a.WebUser, "web-user", "www-data", "user that nginx and the PHP pools run as")
+	interval := flag.Duration("interval", 5*time.Second, "time between passes")
+	once := flag.Bool("once", false, "run one pass and exit")
+	flag.Parse()
+
+	log.SetFlags(0) // journald adds the time
+	for {
+		a.Pass()
+		if *once {
+			return
+		}
+		// shortcut: polling, changes take up to -interval to apply; switch to inotify if that is too slow.
+		time.Sleep(*interval)
+	}
+}
+
+func (a *Agent) Pass() {
+	// A failed input is retried hourly: DNS for a certificate may resolve later.
+	if a.bad == nil || time.Since(a.badSince) > time.Hour {
+		a.bad, a.badSince = map[string]string{}, time.Now()
+	}
+	a.syncNginx()
+	a.jobs("databases", a.databaseJob)
+	a.jobs("mail", a.mailJob)
+	a.removed()
+	a.pluginJobs()
+}
+
+// ---- validation -----------------------------------------------------------
+
+var (
+	labelRe  = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	tldRe    = regexp.MustCompile(`^([a-z]{2,63}|xn--[a-z0-9-]{1,59})$`)
+	identRe  = regexp.MustCompile(`^[a-z][a-z0-9_]{1,31}$`)
+	dbPassRe = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
+	localRe  = regexp.MustCompile(`^[a-z0-9]([a-z0-9._-]{0,62}[a-z0-9])?$`)
+	kindRe   = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+)
+
+// Same rules as the panel's hostname validator.
+func validHostname(v string) bool {
+	if len(v) < 4 || len(v) > 253 {
+		return false
+	}
+	labels := strings.Split(v, ".")
+	if len(labels) < 2 || !tldRe.MatchString(labels[len(labels)-1]) {
+		return false
+	}
+	for _, l := range labels {
+		if !labelRe.MatchString(l) {
+			return false
+		}
+	}
+	return true
+}
+
+// readInput reads a file written by the panel. Symlinks and big files are refused.
+func readInput(file string) ([]byte, error) {
+	st, err := os.Lstat(file)
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() || st.Size() > 64<<10 {
+		return nil, fmt.Errorf("%s: not a small regular file", file)
+	}
+	return os.ReadFile(file)
+}
+
+func writeAtomic(file string, data []byte, mode os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		return err
+	}
+	tmp := file + ".tmp"
+	if err := os.WriteFile(tmp, data, mode); err != nil {
+		return err
+	}
+	return os.Rename(tmp, file)
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// failedOnce reports whether this exact content already failed, and remembers it.
+func (a *Agent) failedOnce(file string, content []byte) bool {
+	if prev, ok := a.bad[file]; ok && prev == string(content) {
+		return true
+	}
+	a.bad[file] = string(content)
+	return false
+}
+
+// ---- secrets --------------------------------------------------------------
+
+// open decrypts a value sealed by the panel: v1.<iv>.<tag>.<ciphertext>, AES-256-GCM.
+func (a *Agent) open(sealed string) (string, error) {
+	var key []byte
+	if s := os.Getenv("PANEL_SECRET"); s != "" {
+		sum := sha256.Sum256([]byte(s))
+		key = sum[:]
+	} else {
+		raw, err := os.ReadFile(a.KeyFile)
+		if err != nil {
+			return "", err
+		}
+		if key, err = base64.StdEncoding.DecodeString(strings.TrimSpace(string(raw))); err != nil || len(key) != 32 {
+			return "", errors.New("secret key must be 32 base64-encoded bytes")
+		}
+	}
+	p := strings.Split(sealed, ".")
+	if len(p) != 4 || p[0] != "v1" {
+		return "", errors.New("unknown secret format")
+	}
+	var b [3][]byte
+	for i := range b {
+		var err error
+		if b[i], err = base64.RawURLEncoding.DecodeString(p[i+1]); err != nil {
+			return "", err
+		}
+	}
+	block, _ := aes.NewCipher(key)
+	gcm, _ := cipher.NewGCM(block)
+	if len(b[0]) != gcm.NonceSize() {
+		return "", errors.New("bad nonce")
+	}
+	plain, err := gcm.Open(nil, b[0], append(b[2], b[1]...), nil)
+	return string(plain), err
+}
+
+// ---- nginx, PHP-FPM, certificates -----------------------------------------
+
+func (a *Agent) docroot(name string) string { return a.Vhosts + "/" + name + "/httpdocs" }
+func (a *Agent) vhostFile(name string) string {
+	return filepath.Join(a.NginxDir, "webnoobs-"+name+".conf")
+}
+
+// validateVhost accepts only the exact lines the panel's generator can emit
+// for this domain. It is strict on purpose: a new directive in the panel
+// template must be reviewed and added here before the agent will apply it.
+func validateVhost(name, root string, conf []byte) (php string, ssl bool, err error) {
+	n := regexp.QuoteMeta(name)
+	phpRe := regexp.MustCompile(`^fastcgi_pass unix:/run/php/php([0-9]\.[0-9])-fpm-` + n + `\.sock;$`)
+	allowed := map[string]bool{}
+	for _, l := range []string{
+		"server {", "}", "listen 80;", "listen [::]:80;", "return 503;",
+		"server_name " + name + " www." + name + ";",
+		"root " + root + ";",
+		"index index.php index.html;",
+		"add_header X-Content-Type-Options nosniff always;",
+		"add_header Referrer-Policy strict-origin-when-cross-origin always;",
+		`location ~ /\.(?!well-known) { deny all; }`,
+		"location / {",
+		"try_files $uri $uri/ /index.php?$args;",
+		`location ~ \.php$ {`,
+		"try_files $uri =404;",
+		"include fastcgi_params;",
+		"fastcgi_param SCRIPT_FILENAME $realpath_root$fastcgi_script_name;",
+		"location /.well-known/acme-challenge/ { root " + root + "; }",
+		"location / { return 301 https://$host$request_uri; }",
+		"listen 443 ssl;", "listen [::]:443 ssl;", "http2 on;",
+		"ssl_certificate /etc/letsencrypt/live/" + name + "/fullchain.pem;",
+		"ssl_certificate_key /etc/letsencrypt/live/" + name + "/privkey.pem;",
+		"ssl_protocols TLSv1.2 TLSv1.3;",
+		`add_header Strict-Transport-Security "max-age=31536000" always;`,
+	} {
+		allowed[l] = true
+	}
+	for i, line := range strings.Split(string(conf), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if m := phpRe.FindStringSubmatch(line); m != nil {
+			if php != "" && php != m[1] {
+				return "", false, errors.New("two PHP versions in one vhost")
+			}
+			php = m[1]
+			continue
+		}
+		if !allowed[line] {
+			return "", false, fmt.Errorf("line %d is not allowed: %q", i+1, line)
+		}
+		if line == "listen 443 ssl;" {
+			ssl = true
+		}
+	}
+	return php, ssl, nil
+}
+
+func (a *Agent) syncNginx() {
+	want := map[string]bool{}
+	changed := false
+	files, _ := filepath.Glob(filepath.Join(a.Generated, "nginx", "*.conf"))
+	for _, f := range files {
+		name := strings.TrimSuffix(filepath.Base(f), ".conf")
+		if !validHostname(name) {
+			continue
+		}
+		want[name] = true
+		conf, err := readInput(f)
+		if err != nil {
+			log.Printf("nginx: %v", err)
+			continue
+		}
+		if old, _ := os.ReadFile(a.vhostFile(name)); string(old) == string(conf) || a.failedOnce(f, conf) {
+			continue
+		}
+		if err := a.applyVhost(name, conf); err != nil {
+			log.Printf("nginx: %s not applied: %v", name, err)
+			continue
+		}
+		delete(a.bad, f)
+		changed = true
+		log.Printf("nginx: applied %s", name)
+		a.hook("domain-applied", map[string]any{"domain": name, "docroot": a.docroot(name)})
+	}
+	installed, _ := filepath.Glob(filepath.Join(a.NginxDir, "webnoobs-*.conf"))
+	for _, f := range installed {
+		name := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(f), "webnoobs-"), ".conf")
+		if !want[name] && os.Remove(f) == nil {
+			changed = true
+			if err := a.setPool(name, ""); err != nil {
+				log.Printf("php: %v", err)
+			}
+			log.Printf("nginx: removed %s", name)
+		}
+	}
+	if changed {
+		if _, err := run("", "systemctl", "reload", "nginx"); err != nil {
+			log.Printf("nginx: %v", err)
+		}
+	}
+}
+
+func (a *Agent) applyVhost(name string, conf []byte) error {
+	php, ssl, err := validateVhost(name, a.docroot(name), conf)
+	if err != nil {
+		return err
+	}
+	dst := a.vhostFile(name)
+	old, _ := os.ReadFile(dst)
+	restore := func() {
+		if old == nil {
+			os.Remove(dst)
+		} else {
+			writeAtomic(dst, old, 0o644)
+		}
+	}
+	install := func(c []byte) error {
+		if err := writeAtomic(dst, c, 0o644); err != nil {
+			return err
+		}
+		if _, err := run("", "nginx", "-t"); err != nil {
+			restore()
+			return err
+		}
+		return nil
+	}
+
+	if ssl && !exists(filepath.Join(a.LEDir, "live", name, "fullchain.pem")) {
+		// The real vhost cannot load without its certificate, so serve the
+		// docroot over plain HTTP for the ACME challenge first.
+		boot := fmt.Sprintf("server {\n    listen 80;\n    listen [::]:80;\n    server_name %s www.%s;\n    root %s;\n}\n", name, name, a.docroot(name))
+		if err := install([]byte(boot)); err != nil {
+			return err
+		}
+		run("", "systemctl", "reload", "nginx")
+		args := []string{"certonly", "--webroot", "-w", a.docroot(name), "-d", name, "-d", "www." + name, "-n", "--agree-tos", "--config-dir", a.LEDir}
+		if a.ACMEEmail != "" {
+			args = append(args, "-m", a.ACMEEmail)
+		} else {
+			args = append(args, "--register-unsafely-without-email")
+		}
+		if _, err := run("", "certbot", args...); err != nil {
+			restore()
+			run("", "systemctl", "reload", "nginx")
+			return err
+		}
+	}
+	if err := a.setPool(name, php); err != nil {
+		return err
+	}
+	return install(conf)
+}
+
+// setPool makes sure the site has a PHP-FPM pool for exactly one version
+// (or none when php is ""), and reloads the services it touched.
+func (a *Agent) setPool(name, php string) error {
+	if php != "" && !exists(filepath.Join(a.PHPDir, php, "fpm", "pool.d")) {
+		return fmt.Errorf("PHP %s is not installed", php)
+	}
+	versions, _ := os.ReadDir(a.PHPDir)
+	for _, v := range versions {
+		file := filepath.Join(a.PHPDir, v.Name(), "fpm", "pool.d", "webnoobs-"+name+".conf")
+		if v.Name() != php {
+			if os.Remove(file) != nil {
+				continue // there was no pool for this version
+			}
+		} else {
+			// shortcut: every site runs as -web-user, so sites are not isolated
+			// from each other at the OS level; give each pool its own user to fix that.
+			pool := fmt.Sprintf(`; generated by webnoobs-agent
+[%s]
+user = %s
+group = %s
+listen = /run/php/php%s-fpm-%s.sock
+listen.owner = %s
+listen.group = %s
+pm = ondemand
+pm.max_children = 8
+pm.process_idle_timeout = 30s
+php_admin_value[open_basedir] = %s/%s/:/tmp/
+`, name, a.WebUser, a.WebUser, php, name, a.WebUser, a.WebUser, a.Vhosts, name)
+			if old, _ := os.ReadFile(file); string(old) == pool {
+				continue
+			}
+			if err := writeAtomic(file, []byte(pool), 0o644); err != nil {
+				return err
+			}
+		}
+		if _, err := run("", "systemctl", "reload", "php"+v.Name()+"-fpm"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ---- jobs -----------------------------------------------------------------
+
+// jobs runs every *.json in generated/<kind>, oldest first. A finished job is
+// deleted; a failed one is renamed to *.failed so it is not retried forever.
+func (a *Agent) jobs(kind string, handle func(raw []byte) error) {
+	files, _ := filepath.Glob(filepath.Join(a.Generated, kind, "*.json"))
+	sort.Strings(files)
+	for _, f := range files {
+		raw, err := readInput(f)
+		if err == nil {
+			err = handle(raw)
+		}
+		if err != nil {
+			log.Printf("%s: %s failed: %v", kind, filepath.Base(f), err)
+			os.Rename(f, f+".failed")
+			continue
+		}
+		os.Remove(f)
+		log.Printf("%s: %s done", kind, filepath.Base(f))
+	}
+}
+
+func databaseSQL(action, name, user, password string) (string, error) {
+	if !identRe.MatchString(name) || !identRe.MatchString(user) {
+		return "", errors.New("bad identifier")
+	}
+	if action != "drop" && !dbPassRe.MatchString(password) {
+		return "", errors.New("bad password")
+	}
+	account := "'" + user + "'@'localhost'"
+	switch action {
+	case "create":
+		// "_" is a wildcard in GRANT and would also match other databases.
+		pattern := strings.ReplaceAll(name, "_", `\_`)
+		return fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s` CHARACTER SET utf8mb4;\n"+
+			"CREATE USER IF NOT EXISTS %s IDENTIFIED BY '%s';\n"+
+			"ALTER USER %s IDENTIFIED BY '%s';\n"+
+			"GRANT ALL PRIVILEGES ON `%s`.* TO %s;\n", name, account, password, account, password, pattern, account), nil
+	case "password":
+		return fmt.Sprintf("ALTER USER %s IDENTIFIED BY '%s';\n", account, password), nil
+	case "drop":
+		return fmt.Sprintf("DROP DATABASE IF EXISTS `%s`;\nDROP USER IF EXISTS %s;\n", name, account), nil
+	}
+	return "", fmt.Errorf("unknown action %q", action)
+}
+
+func (a *Agent) databaseJob(raw []byte) error {
+	var job struct {
+		Action, Name, User string
+		Password           *string
+	}
+	if err := json.Unmarshal(raw, &job); err != nil {
+		return err
+	}
+	password := ""
+	if job.Password != nil {
+		var err error
+		if password, err = a.open(*job.Password); err != nil {
+			return err
+		}
+	}
+	sql, err := databaseSQL(job.Action, job.Name, job.User, password)
+	if err != nil {
+		return err
+	}
+	// Debian's root@localhost authenticates over the unix socket, so no password is stored here.
+	if _, err := run(sql, "mysql", "--batch"); err != nil {
+		return err
+	}
+	a.hook("database-"+job.Action, map[string]any{"name": job.Name, "user": job.User})
+	return nil
+}
+
+// ---- mail -----------------------------------------------------------------
+
+type mailbox struct {
+	hash  string
+	quota int
+}
+
+func (a *Agent) loadMailboxes() map[string]mailbox {
+	boxes := map[string]mailbox{}
+	raw, _ := os.ReadFile(filepath.Join(a.MailDir, "passwd"))
+	for _, line := range strings.Split(string(raw), "\n") {
+		f := strings.SplitN(line, ":", 8)
+		if len(f) != 8 {
+			continue
+		}
+		box := mailbox{hash: f[1]}
+		fmt.Sscanf(f[7], "userdb_quota_rule=*:storage=%dM", &box.quota)
+		boxes[f[0]] = box
+	}
+	return boxes
+}
+
+// mailFiles renders the Dovecot passwd-file and the two Postfix maps.
+func mailFiles(boxes map[string]mailbox) (passwd, mailboxes, domains string) {
+	addrs := make([]string, 0, len(boxes))
+	for addr := range boxes {
+		addrs = append(addrs, addr)
+	}
+	sort.Strings(addrs)
+	seen := map[string]bool{}
+	for _, addr := range addrs {
+		local, domain, _ := strings.Cut(addr, "@")
+		passwd += fmt.Sprintf("%s:%s::::::userdb_quota_rule=*:storage=%dM\n", addr, boxes[addr].hash, boxes[addr].quota)
+		mailboxes += fmt.Sprintf("%s %s/%s/\n", addr, domain, local)
+		if !seen[domain] {
+			seen[domain] = true
+			domains += domain + " OK\n"
+		}
+	}
+	return
+}
+
+func (a *Agent) mailJob(raw []byte) error {
+	var job struct {
+		Action, Address string
+		Password        *string
+		QuotaMB         int `json:"quota_mb"`
+	}
+	if err := json.Unmarshal(raw, &job); err != nil {
+		return err
+	}
+	local, domain, _ := strings.Cut(job.Address, "@")
+	if !localRe.MatchString(local) || strings.Contains(local, "..") || !validHostname(domain) {
+		return errors.New("bad address")
+	}
+	boxes := a.loadMailboxes()
+	box, known := boxes[job.Address]
+	switch job.Action {
+	case "set":
+		if job.Password != nil {
+			password, err := a.open(*job.Password)
+			if err != nil {
+				return err
+			}
+			if password == "" || strings.ContainsAny(password, "\r\n") {
+				return errors.New("bad password")
+			}
+			out, err := run(password+"\n", "openssl", "passwd", "-6", "-stdin")
+			if err != nil {
+				return err
+			}
+			if box.hash = "{SHA512-CRYPT}" + strings.TrimSpace(out); !strings.HasPrefix(box.hash, "{SHA512-CRYPT}$6$") || strings.Contains(box.hash, ":") {
+				return errors.New("unexpected openssl output")
+			}
+		} else if !known {
+			return errors.New("new mailbox without a password")
+		}
+		if job.QuotaMB < 1 || job.QuotaMB > 1<<20 {
+			return errors.New("bad quota")
+		}
+		box.quota = job.QuotaMB
+		boxes[job.Address] = box
+	case "delete":
+		// The maildir stays on disk; removing mail is left to the admin.
+		delete(boxes, job.Address)
+	default:
+		return fmt.Errorf("unknown action %q", job.Action)
+	}
+	passwd, mailboxes, domains := mailFiles(boxes)
+	for file, content := range map[string]string{"passwd": passwd, "mailboxes": mailboxes, "domains": domains} {
+		mode := os.FileMode(0o644)
+		if file == "passwd" {
+			mode = 0o640
+		}
+		if err := writeAtomic(filepath.Join(a.MailDir, file), []byte(content), mode); err != nil {
+			return err
+		}
+	}
+	for _, m := range []string{"mailboxes", "domains"} {
+		if _, err := run("", "postmap", filepath.Join(a.MailDir, m)); err != nil {
+			return err
+		}
+	}
+	a.hook("mail-"+job.Action, map[string]any{"address": job.Address})
+	return nil
+}
+
+// ---- removed domains ------------------------------------------------------
+
+func (a *Agent) removed() {
+	markers, _ := filepath.Glob(filepath.Join(a.Generated, "removed", "*.json"))
+	for _, m := range markers {
+		name := strings.TrimSuffix(filepath.Base(m), ".json")
+		if !validHostname(name) {
+			continue
+		}
+		// The domain was added again before we got here: its files are live, keep them.
+		if exists(filepath.Join(a.Generated, "nginx", name+".conf")) {
+			os.Remove(m)
+			continue
+		}
+		if a.failedOnce(m, nil) {
+			continue
+		}
+		site := filepath.Join(a.Vhosts, name)
+		if st, err := os.Lstat(site); err == nil && st.IsDir() {
+			tarball := filepath.Join(a.Archive, name+"-"+time.Now().UTC().Format("20060102T150405Z")+".tar.gz")
+			if err := os.MkdirAll(a.Archive, 0o700); err != nil {
+				log.Printf("removed: %v", err)
+				continue
+			}
+			if _, err := run("", "tar", "-czf", tarball, "-C", a.Vhosts, "--", name); err != nil {
+				log.Printf("removed: %s kept, archive failed: %v", name, err)
+				continue
+			}
+			if err := os.RemoveAll(site); err != nil {
+				log.Printf("removed: %v", err)
+				continue
+			}
+			log.Printf("removed: %s archived to %s", name, tarball)
+		}
+		os.Remove(m)
+		delete(a.bad, m)
+		a.hook("domain-removed", map[string]any{"domain": name})
+	}
+}
+
+// ---- plugins --------------------------------------------------------------
+
+// plugin runs <plugins>/<name> with the payload on stdin. Plugins run as root,
+// so one that anybody but its owner can modify is refused.
+func (a *Agent) plugin(name string, payload []byte) error {
+	path := filepath.Join(a.Plugins, name)
+	st, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !st.Mode().IsRegular() || st.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("plugin %s must be a regular file that is not group- or world-writable", name)
+	}
+	_, err = run(string(payload), path)
+	return err
+}
+
+// hook tells an optional on-<event> plugin about something the agent just did.
+func (a *Agent) hook(event string, payload map[string]any) {
+	raw, _ := json.Marshal(payload)
+	if err := a.plugin("on-"+event, raw); err != nil && !errors.Is(err, os.ErrNotExist) {
+		log.Printf("hook on-%s: %v", event, err)
+	}
+}
+
+// pluginJobs hands generated/<kind>/*.json to the plugin named <kind>.
+func (a *Agent) pluginJobs() {
+	dirs, _ := os.ReadDir(a.Generated)
+	for _, d := range dirs {
+		kind := d.Name()
+		switch kind {
+		case "nginx", "databases", "mail", "removed":
+			continue
+		}
+		if !d.IsDir() || !kindRe.MatchString(kind) || !exists(filepath.Join(a.Plugins, kind)) {
+			continue
+		}
+		a.jobs(kind, func(raw []byte) error {
+			// A sealed top-level "password" is opened here, so plugins never need the panel key.
+			var job map[string]any
+			if err := json.Unmarshal(raw, &job); err != nil {
+				return err
+			}
+			if sealed, ok := job["password"].(string); ok && strings.HasPrefix(sealed, "v1.") {
+				plain, err := a.open(sealed)
+				if err != nil {
+					return err
+				}
+				job["password"] = plain
+			}
+			payload, _ := json.Marshal(job)
+			return a.plugin(kind, payload)
+		})
+	}
+}

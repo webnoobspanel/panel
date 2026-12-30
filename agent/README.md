@@ -1,0 +1,70 @@
+# webnoobs-agent
+
+The privileged half of the panel. The panel is unprivileged and only writes
+files into `generated/`; this agent (root, one static Go binary, standard
+library only) re-validates every file and applies it.
+
+```sh
+cd agent && go test ./... && CGO_ENABLED=0 go build -o webnoobs-agent .
+install -m 0755 webnoobs-agent /usr/local/sbin/
+install -m 0644 ../deploy/webnoobs-agent.service /etc/systemd/system/
+systemctl enable --now webnoobs-agent
+```
+
+Needs on the host (Debian 12+): `nginx`, `php8.x-fpm`, `certbot`, `mariadb-server`
+(root over the unix socket), `openssl`, `tar`, and for mail `postfix` + `dovecot`.
+`webnoobs-agent -h` lists every path flag. `-once` runs a single pass.
+
+## What it does
+
+| Input from the panel | Action |
+|---|---|
+| `nginx/<domain>.conf` | Checked line by line against the exact set of lines the panel may emit for that domain. Creates the site's PHP-FPM pool for the chosen version, gets a Let's Encrypt certificate when HTTPS is on and none exists, installs the file as `sites-enabled/webnoobs-<domain>.conf`, runs `nginx -t`, rolls back on failure, reloads |
+| file disappears | vhost and PHP pool removed |
+| `databases/*.json` | `create` / `password` / `drop` through the `mysql` client. Password is decrypted with the panel key, never written to disk |
+| `mail/*.json` | `set` / `delete`. Maintains `/etc/webnoobs/mail/passwd` (Dovecot passwd-file, SHA512-CRYPT) and `mailboxes` + `domains` (Postfix maps, `postmap`ped) |
+| `removed/<domain>.json` | Site directory is archived to `/var/lib/webnoobs/archive/` and only then deleted. Skipped if the domain was added again |
+| `<kind>/*.json`, anything else | Handed to the plugin named `<kind>` |
+
+A job that fails is renamed to `*.json.failed` and logged; a vhost that fails
+is logged once and retried hourly (for example when DNS did not resolve yet
+for the certificate). Logs go to the journal: `journalctl -u webnoobs-agent`.
+
+## Mail server wiring (once)
+
+```
+# /etc/dovecot/conf.d/auth-webnoobs.conf.ext
+passdb { driver = passwd-file  args = username_format=%u /etc/webnoobs/mail/passwd }
+userdb { driver = static  args = uid=vmail gid=vmail home=/var/vmail/%d/%n }
+
+# /etc/postfix/main.cf
+virtual_mailbox_domains = hash:/etc/webnoobs/mail/domains
+virtual_mailbox_maps    = hash:/etc/webnoobs/mail/mailboxes
+virtual_transport       = lmtp:unix:private/dovecot-lmtp
+```
+
+## Plugins
+
+A plugin is any executable in `/etc/webnoobs/plugins/` (shell, Python, Go,
+anything). It runs as root, so the agent refuses one that is group- or
+world-writable. No shell is involved; the job arrives as JSON on stdin.
+Exit 0 means done, anything else marks the job failed.
+
+**Job plugins** add a new kind of work. The plugin `dns` receives every
+`generated/dns/*.json` the panel (or your billing system) writes. A top-level
+`"password"` sealed by the panel is decrypted before the plugin sees it.
+
+**Hook plugins** react to what the agent already does:
+
+| File name | stdin |
+|---|---|
+| `on-domain-applied` | `{"domain","docroot"}` |
+| `on-domain-removed` | `{"domain"}` |
+| `on-database-create`, `-password`, `-drop` | `{"name","user"}` |
+| `on-mail-set`, `on-mail-delete` | `{"address"}` |
+
+```sh
+#!/bin/sh
+# /etc/webnoobs/plugins/on-domain-applied: tell the monitoring about new sites
+domain=$(jq -r .domain) && curl -fsS -d "host=$domain" https://monitoring.internal/watch
+```
