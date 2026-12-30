@@ -1,0 +1,103 @@
+#!/bin/sh
+# End-to-end check of the agent against the real services, in a throwaway container:
+#
+#   GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/webnoobs-agent ./agent
+#   docker run --rm -v "$PWD/agent:/src:ro" -v /tmp/webnoobs-agent:/agent:ro debian:13 sh /src/e2e.sh
+#
+# It installs nginx, PHP-FPM, MariaDB, Postfix and cron, feeds the agent what the
+# panel would write, and checks the result from the outside. Prints "ok"/"FAIL"
+# per check and exits non-zero if any failed.
+set -u
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq >/dev/null && apt-get install -y -qq nginx php8.4-fpm php8.4-mysql mariadb-server postfix acl cron curl openssl gzip procps >/dev/null 2>&1 || { echo "FAIL install"; exit 1; }
+
+# Containers have no systemd: map the two things the agent asks of it onto the init scripts.
+cat > /usr/local/bin/systemctl <<'S'
+#!/bin/sh
+case "$1" in
+  reload) exec service "$2" reload ;;
+  is-active) if service "$2" status >/dev/null 2>&1; then echo active; else echo inactive; exit 3; fi ;;
+  *) exit 1 ;;
+esac
+S
+chmod 755 /usr/local/bin/systemctl
+service mariadb start >/dev/null; service nginx start >/dev/null; service php8.4-fpm start >/dev/null
+rm -f /etc/nginx/sites-enabled/default
+useradd --system --user-group webnoobs
+
+G=/var/lib/webnoobs/generated; V=/var/www/vhosts; S=/var/lib/webnoobs-agent/status; B=/var/lib/webnoobs-agent/backups
+SEALED="v1.IEcX7qdy1-pSp2wZ.XB-5yFujNh2v7sx0JZai3Q.zPcn6Ezp6CLHjLQ"; PLAIN="Abc-123_x.Y"   # sealed with PANEL_SECRET=test
+DAY=$(date +%F)
+site_user() { printf 'wn-%s' "$(printf %s "$1" | sha256sum | cut -c1-12)"; }
+U=$(site_user example.com); O=$(site_user other.com)
+agent() { PANEL_SECRET=test /agent -once -dkim-user "" >>/tmp/agent.log 2>&1; }
+
+mkdir -p $G/nginx $G/cron $G/databases $G/sftp $G/mail $G/forwards $G/restore $G/removed
+for d in example.com other.com; do
+  mkdir -p $V/$d/httpdocs
+  printf '<?php echo "php-ok ", ini_get("memory_limit"), " ", ini_get("upload_max_filesize"), " ", posix_getpwuid(posix_geteuid())["name"];' > $V/$d/httpdocs/index.php
+  chown -R webnoobs: $V/$d
+  sed "s/php8.3/php8.4/; s/example\.com/$d/g" /src/testdata/plain.conf > $G/nginx/$d.conf
+done
+echo '{"jobs":[{"schedule":"*/5 * * * *","command":"php cron.php"}]}' > $G/cron/example.com.json
+echo '{"action":"create","name":"alice_shop","user":"alice_shop","password":"'$SEALED'"}' > $G/databases/1-000001-create.json
+echo '{"action":"set","domain":"example.com","password":"'$SEALED'"}' > $G/sftp/1-000001-set.json
+echo '{"action":"set","address":"info@example.com","password":"'$SEALED'","quota_mb":100}' > $G/mail/1-000001-set.json
+echo '{"forwards":[{"from":"*","to":"all@example.org"},{"from":"sales","to":"boss@example.org"}]}' > $G/forwards/example.com.json
+
+fails=0
+check() { if eval "$2" >/dev/null 2>&1; then echo "ok   $1"; else echo "FAIL $1"; fails=$((fails+1)); fi; }
+page() { curl -s -H "Host: $1" http://127.0.0.1/; }
+
+agent
+check "nginx serves PHP as the site's own account, with the vhost's limits" '[ "$(page example.com)" = "php-ok 256M 32M $U" ]'
+check "the other site runs as a different account"                        '[ "$(page other.com)" = "php-ok 256M 32M $O" ]'
+check "the agent reported the vhost as applied"                           'grep -q "\"state\":\"applied\"" $S/example.com.json'
+check "the panel user can write into the site (ACL)"                      'su -s /bin/sh webnoobs -c "touch $V/example.com/httpdocs/from-panel"'
+check "PHP of the site can write into it"                                 'su -s /bin/sh $U -c "touch $V/example.com/httpdocs/from-php"'
+check "another site cannot read this one"                                 '! su -s /bin/sh $O -c "cat $V/example.com/httpdocs/index.php"'
+check "the database exists and its user can log in"                       'mariadb -ualice_shop -p"$PLAIN" alice_shop -e "CREATE TABLE t (n INT); INSERT INTO t VALUES (7)"'
+check "that user sees no other database"                                  '! mariadb -ualice_shop -p"$PLAIN" -e "USE mysql"'
+check "the scheduled task is installed for the site account"              'grep -q "^\*/5 \* \* \* \* $U cd $V/example.com/httpdocs && php cron.php$" /etc/cron.d/$U'
+check "SFTP: password set, in the group, still no shell"                  'passwd -S $U | grep -q " P " && id -nG $U | grep -qw webnoobs-sftp && getent passwd $U | grep -q nologin'
+check "mailbox is in the Dovecot passwd file, hashed"                     'grep -q "^info@example.com:{SHA512-CRYPT}\\\$6\\\$" /etc/webnoobs/mail/passwd'
+check "Postfix maps were built"                                           '[ -s /etc/webnoobs/mail/mailboxes.db ] && [ -s /etc/webnoobs/mail/forwards.db ]'
+check "catch-all spares the mailbox"                                      'grep -qx "info@example.com info@example.com" /etc/webnoobs/mail/forwards && grep -qx "@example.com all@example.org" /etc/webnoobs/mail/forwards'
+check "DKIM key and DNS record exist"                                     'openssl rsa -in /etc/webnoobs/mail/dkim/example.com.key -check -noout && grep -q "^v=DKIM1; k=rsa; p=MIIB" $S/dkim/example.com.txt'
+check "heartbeat lists nginx as active"                                   'grep -q "\"nginx\":\"active\"" $S/server.json'
+check "disk usage was measured"                                           'grep -q "\"example.com\":[1-9]" $S/usage.json'
+check "no job failed"                                                     '! ls $G/*/*.failed'
+
+# Backups need the clock past 03:00; skip those checks in the small hours.
+if [ "$(date +%H)" -ge 3 ]; then
+  # The first pass made its backup before the table above existed: take today's again.
+  rm -f $B/last-run; agent
+  check "nightly backup: site archive and database dump"                  'tar -tzf $B/example.com/$DAY.tar.gz | grep -q httpdocs/index.php && gzip -t $B/databases/alice_shop/$DAY.sql.gz'
+  echo defaced > $V/example.com/httpdocs/index.php
+  mariadb -e "DELETE FROM alice_shop.t"
+  echo '{"domain":"example.com","day":"'$DAY'"}' > $G/restore/2-000001-site.json
+  echo '{"database":"alice_shop","day":"'$DAY'"}' > $G/restore/2-000002-db.json
+  agent
+  check "restore puts the files back and PHP still runs as the site"      '[ "$(page example.com)" = "php-ok 256M 32M $U" ]'
+  check "the panel user can still write after the restore (ACLs kept)"    'su -s /bin/sh webnoobs -c "touch $V/example.com/httpdocs/after-restore"'
+  check "restore puts the database rows back"                             '[ "$(mariadb -N -e "SELECT n FROM alice_shop.t")" = 7 ]'
+else
+  echo "skip backup and restore (before 03:00)"; agent
+fi
+check "the visit shows up in the published access log"                    'grep -q "GET / " $S/logs/example.com.access.log'
+check "published logs are closed to other accounts"                       '! su -s /bin/sh $O -c "cat $S/logs/example.com.access.log" && su -s /bin/sh webnoobs -c "cat $S/logs/example.com.access.log"'
+
+# A changed limit reaches PHP; a removed site disappears.
+sed -i 's/client_max_body_size 32m/client_max_body_size 128m/; s/memory_limit=256M/memory_limit=512M/' $G/nginx/example.com.conf
+rm $G/nginx/other.com.conf; echo '{}' > $G/removed/other.com.json
+echo '{"action":"disable","domain":"example.com","password":null}' > $G/sftp/3-000001-disable.json
+echo '{"action":"drop","name":"alice_shop","user":"alice_shop"}' > $G/databases/3-000001-drop.json
+agent
+check "changed limits reach PHP"                                          '[ "$(page example.com)" = "php-ok 512M 128M $U" ]'
+check "the removed site is gone: files, account, vhost"                   '[ ! -e $V/other.com ] && ! id $O && [ ! -e /etc/nginx/sites-enabled/other.com.conf ] && ls /var/lib/webnoobs-agent/archive/other.com-*.tar.gz'
+check "SFTP off: account locked and out of the group"                     'passwd -S $U | grep -q " L " && ! id -nG $U | grep -qw webnoobs-sftp'
+check "the dropped database and its backups are gone from the list"       '! mariadb -e "USE alice_shop" && [ ! -e $S/backups/db/alice_shop.json ]'
+check "still no failed job"                                               '! ls $G/*/*.failed'
+
+[ $fails -eq 0 ] || { echo "--- agent log ---"; cat /tmp/agent.log; }
+echo "$fails check(s) failed"; [ $fails -eq 0 ]

@@ -11,7 +11,7 @@ install -m 0644 ../deploy/webnoobs-agent.service /etc/systemd/system/
 systemctl enable --now webnoobs-agent
 ```
 
-Needs on the host (Debian 12+): `nginx`, `php8.x-fpm`, `certbot`, `mariadb-server`
+Needs on the host (Debian 13, or Debian 12 with nginx 1.25.1 or newer for the `http2 on;` line in HTTPS vhosts): `nginx`, `php8.x-fpm`, `certbot`, `mariadb-server`
 (root over the unix socket, with `mysqldump`), `openssl`, `tar`, `gzip`, `acl`, `cron`, and for mail `postfix` + `dovecot`.
 `webnoobs-agent -h` lists every path flag. `-once` runs a single pass.
 
@@ -128,6 +128,21 @@ A ready-made one is in [`plugins/`](plugins): `on-mail-set` reloads OpenDKIM so 
 # /etc/webnoobs/plugins/on-domain-applied: tell the monitoring about new sites
 domain=$(jq -r .domain) && curl -fsS -d "host=$domain" https://monitoring.internal/watch
 ```
+
+## Checking it against the real services
+
+`go test` runs the agent against stand-ins. `e2e.sh` runs it against the real
+nginx, PHP-FPM, MariaDB, Postfix and cron in a throwaway Debian 13 container
+and checks the result from the outside (a page served by PHP as the site's own
+account, a database login, ACLs, backup and restore, SFTP account state, …):
+
+```sh
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/webnoobs-agent .
+docker run --rm -v "$PWD:/src:ro" -v /tmp/webnoobs-agent:/agent:ro debian:13 sh /src/e2e.sh
+```
+
+Not covered there: certificates (needs a public name), Dovecot and OpenDKIM
+actually reading the files, and an SFTP login through sshd.
 
 ## Not covered (compared with Plesk)
 
