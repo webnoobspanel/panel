@@ -265,6 +265,17 @@ pub fn write_protect_job(cx: Cx, domain: &str, path: &str, login: Option<(&str, 
     write_job(cx, "protect", &format!("{action}-{name}"), job)
 }
 
+/// Install WordPress into the (empty) site, on the database a "create" job of the same moment makes.
+#[allow(clippy::too_many_arguments)]
+pub fn write_wordpress_job(cx: Cx, domain: &str, title: &str, admin_user: &str, admin_email: &str, admin_password: &str, db_name: &str, db_user: &str, db_password: &str) -> Res<()> {
+    let name = hostname(domain)?;
+    let job = json!({
+        "action": "wordpress", "domain": name, "title": title, "admin_user": admin_user, "admin_email": admin_email,
+        "admin_password": seal(cx, Some(admin_password)), "db_name": db_name, "db_user": db_user, "db_password": seal(cx, Some(db_password)), "at": iso(now()),
+    });
+    write_job(cx, "apps", &format!("wordpress-{name}"), job)
+}
+
 pub fn remove_domain_config(cx: Cx, domain: &str) -> Res<()> {
     let name = hostname(domain)?;
     let generated = &cx.app.cfg.generated_dir;

@@ -32,6 +32,7 @@ from the repository root.
 | `forwards/<domain>.json` | The domain's mail forwards. Becomes the Postfix alias table `/etc/webnoobs/mail/forwards` (+ `forward-domains`); an address that is also a mailbox keeps a copy, and `"from":"*"` is the catch-all |
 | (every mail domain) | A DKIM key in `/etc/webnoobs/mail/dkim/`, the tables `dkim.keytable` and `dkim.signingtable` for OpenDKIM, and the DNS record for the panel's Mail tab |
 | `protect/*.json` | `set` puts a login (user name, password sealed by the panel) on a folder of a site, `delete` takes it off. Logins are kept hashed in `/etc/webnoobs/protect/<domain>/`, readable by root and nginx only; `/etc/nginx/conf.d/webnoobs-protect.conf` switches the protection on, and `status/protect.json` tells the panel which folders nginx really protects (needs `conf.d/*.conf` included at http level, as Debian does, and no other `auth_basic` at http level) |
+| `apps/*.json` | `wordpress`: downloads WordPress (`-wordpress-url`, checked against its `.sha1`), writes `wp-config.php` for the database named in the job and creates the admin account, all as the site's own account in a staging folder; the files move into the web root only when that worked. Refused unless the web root is empty apart from `index.html`. Needs `curl`, `runuser` and `php<version>` (the CLI) on the host. The outcome goes to `status/apps/<domain>.json` |
 | `sftp/*.json` | `set` gives the site's account a password (sealed by the panel) and adds it to the group `webnoobs-sftp`; `disable` locks it again. The account never gets a shell |
 | `restore/*.json` | Puts a site's files back from the nightly backup of the requested day. The current files are set aside and come back if unpacking fails. With `"database"` instead of `"domain"`: loads that database's dump of the day back into it (its tables are replaced, tables created since stay). Mail is not touched |
 | (nothing, once a minute) | Reports that it is alive and the systemd state of nginx, MariaDB, Postfix, Dovecot, OpenDKIM, cron, ssh and each PHP-FPM, for the admin's dashboard |
@@ -163,6 +164,7 @@ Exit 0 means done, anything else marks the job failed.
 | `on-database-restored` | `{"name","day"}` |
 | `on-sftp-set`, `on-sftp-disable` | `{"domain","user"}` |
 | `on-protect-set`, `on-protect-delete` | `{"domain","path"}` |
+| `on-app-installed` | `{"domain","app"}` |
 
 A ready-made one is in [`plugins/`](plugins): `on-mail-set` reloads OpenDKIM so a new mail domain is signed right away.
 
@@ -213,4 +215,5 @@ has no pages for them yet:
 | FTP, SSH shell | SFTP only (see above); no plain FTP and no shell |
 | Backups off the machine | Backups stay on the same server; copy `/var/lib/webnoobs-agent/backups/` elsewhere yourself |
 | Firewall, fail2ban, statistics, webmail, spam filter | Install and configure on the host yourself |
-| App installers (WordPress toolkit), Git deploy, Docker | None |
+| App installers | WordPress only, and only the installation: updates happen inside WordPress |
+| Git deploy, Docker | None |

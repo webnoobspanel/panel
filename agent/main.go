@@ -30,11 +30,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 type Agent struct {
-	Generated, Vhosts, KeyFile, NginxDir, PHPDir, LEDir, Archive, Plugins, MailDir, ACMEEmail, WebUser, PanelUser, CronDir, BackupDir, StatusDir, DKIMUser, DovecotGroup, NginxLogs, ProtectDir, ProtectConf string
-	BackupKeep                                                                                                                                                                                               int
+	Generated, Vhosts, KeyFile, NginxDir, PHPDir, LEDir, Archive, Plugins, MailDir, ACMEEmail, WebUser, PanelUser, CronDir, BackupDir, StatusDir, DKIMUser, DovecotGroup, NginxLogs, ProtectDir, ProtectConf, WordPressURL string
+	BackupKeep                                                                                                                                                                                                             int
 
 	healthAt time.Time
 	usageAt  time.Time
@@ -76,6 +77,7 @@ func main() {
 	flag.StringVar(&a.DovecotGroup, "dovecot-group", "dovecot", "group that must be able to read the mailbox password file; empty leaves it to root")
 	flag.StringVar(&a.ProtectDir, "protect-dir", "/etc/webnoobs/protect", "where the logins of password-protected folders are kept")
 	flag.StringVar(&a.ProtectConf, "protect-conf", "/etc/nginx/conf.d/webnoobs-protect.conf", "nginx file (http level) that switches the password protection on")
+	flag.StringVar(&a.WordPressURL, "wordpress-url", "https://wordpress.org/latest.tar.gz", "what \"Install WordPress\" downloads; its SHA-1 is expected at the same address plus .sha1")
 	flag.StringVar(&a.NginxLogs, "nginx-logs", "/var/log/nginx", "where nginx writes the per-site logs named in the vhosts")
 	interval := flag.Duration("interval", 5*time.Second, "time between passes")
 	once := flag.Bool("once", false, "run one pass and exit")
@@ -106,6 +108,7 @@ func (a *Agent) Pass() {
 	a.jobs("restore", a.restoreJob)
 	a.jobs("sftp", a.sftpJob)
 	a.jobs("protect", a.protectJob)
+	a.jobs("apps", a.appJob)
 	a.removed()
 	a.syncProtect()
 	a.pluginJobs()
@@ -1564,12 +1567,163 @@ func (a *Agent) syncProtect() {
 	log.Printf("protect: %d folder(s)", strings.Count(want, "\"Restricted\""))
 }
 
+// ---- applications ---------------------------------------------------------
+
+var (
+	wpUserRe  = regexp.MustCompile(`^[A-Za-z0-9_.-]{3,32}$`)
+	wpEmailRe = regexp.MustCompile(`^[A-Za-z0-9._%+-]{1,64}@[a-z0-9.-]{4,253}$`)
+	sha1Re    = regexp.MustCompile(`^[0-9a-f]{40}$`)
+)
+
+type wordPress struct {
+	Domain, Title string
+	AdminUser     string  `json:"admin_user"`
+	AdminEmail    string  `json:"admin_email"`
+	AdminPassword *string `json:"admin_password"`
+	DBName        string  `json:"db_name"`
+	DBUser        string  `json:"db_user"`
+	DBPassword    *string `json:"db_password"`
+}
+
+// appJob installs an application into a site and tells the panel how it went.
+func (a *Agent) appJob(raw []byte) error {
+	var job struct {
+		Action string
+		wordPress
+	}
+	if err := json.Unmarshal(raw, &job); err != nil {
+		return err
+	}
+	if job.Action != "wordpress" {
+		return fmt.Errorf("unknown action %q", job.Action)
+	}
+	if !validHostname(job.Domain) || !exists(filepath.Join(a.Generated, "nginx", job.Domain+".conf")) {
+		return errors.New("no such site")
+	}
+	err := a.installWordPress(job.wordPress)
+	report := map[string]any{"app": "wordpress", "state": "installed", "at": time.Now().UTC().Format(time.RFC3339)}
+	if err != nil {
+		report["state"], report["message"] = "failed", err.Error()
+	}
+	out, _ := json.Marshal(report)
+	if werr := writeAtomic(filepath.Join(a.StatusDir, "apps", job.Domain+".json"), out, 0o644); werr != nil {
+		log.Printf("apps: %v", werr)
+	}
+	if err == nil {
+		a.hook("app-installed", map[string]any{"domain": job.Domain, "app": "wordpress"})
+	}
+	return err
+}
+
+// installWordPress downloads WordPress, connects it to the database the panel
+// created and sets up the admin account. Everything runs as the site's own
+// account, in a staging folder; the files move into the web root only once the
+// installation worked, so a failure leaves the site as it was.
+func (a *Agent) installWordPress(w wordPress) error {
+	if n := len([]rune(w.Title)); n < 1 || n > 100 || strings.ContainsFunc(w.Title, unicode.IsControl) {
+		return errors.New("bad title")
+	}
+	if !wpUserRe.MatchString(w.AdminUser) || !wpEmailRe.MatchString(w.AdminEmail) || !identRe.MatchString(w.DBName) || !identRe.MatchString(w.DBUser) || w.AdminPassword == nil || w.DBPassword == nil {
+		return errors.New("bad job")
+	}
+	adminPassword, err := a.open(*w.AdminPassword)
+	if err != nil {
+		return err
+	}
+	dbPassword, err := a.open(*w.DBPassword)
+	if err != nil {
+		return err
+	}
+	if !dbPassRe.MatchString(adminPassword) || !dbPassRe.MatchString(dbPassword) { // the alphabet of generated passwords: safe inside PHP quotes
+		return errors.New("bad password")
+	}
+	root := a.docroot(w.Domain)
+	conf, err := readInput(filepath.Join(a.Generated, "nginx", w.Domain+".conf"))
+	if err != nil {
+		return err
+	}
+	php, ssl, err := validateVhost(w.Domain, root, conf)
+	if err != nil || php == "" {
+		return errors.New("the site is suspended or its config is not valid")
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.Name() != "index.html" && e.Name() != ".well-known" {
+			return errors.New("the site's folder is not empty")
+		}
+	}
+	user := siteUser(w.Domain)
+	as := func(stdin string, args ...string) (string, error) {
+		return run(stdin, "runuser", append([]string{"-u", user, "--"}, args...)...)
+	}
+	stage := a.Vhosts + "/" + w.Domain + "/.wn-wordpress"
+	tarball, dir := stage+"/wordpress.tar.gz", stage+"/wordpress"
+	defer as("", "rm", "-rf", "--", stage)
+	for _, step := range [][]string{{"rm", "-rf", "--", stage}, {"mkdir", "-m", "700", "--", stage}, {"curl", "-fsSL", "--max-time", "300", "-o", tarball, a.WordPressURL}} {
+		if _, err := as("", step...); err != nil {
+			return err
+		}
+	}
+	want, err := as("", "curl", "-fsSL", "--max-time", "60", a.WordPressURL+".sha1")
+	if err != nil {
+		return err
+	}
+	got, err := as("", "sha1sum", "--", tarball)
+	if err != nil {
+		return err
+	}
+	if want = strings.TrimSpace(want); !sha1Re.MatchString(want) || !strings.HasPrefix(got, want+" ") {
+		return errors.New("the download does not match its checksum")
+	}
+	if _, err := as("", "tar", "-xzf", tarball, "-C", stage); err != nil {
+		return err
+	}
+	salts := make([]byte, 8*48)
+	rand.Read(salts)
+	config := "<?php\n// written by webnoobs-agent\n" +
+		"define('DB_NAME', '" + w.DBName + "');\ndefine('DB_USER', '" + w.DBUser + "');\ndefine('DB_PASSWORD', '" + dbPassword + "');\n" +
+		"define('DB_HOST', 'localhost');\ndefine('DB_CHARSET', 'utf8mb4');\ndefine('DB_COLLATE', '');\n"
+	for i, key := range []string{"AUTH_KEY", "SECURE_AUTH_KEY", "LOGGED_IN_KEY", "NONCE_KEY", "AUTH_SALT", "SECURE_AUTH_SALT", "LOGGED_IN_SALT", "NONCE_SALT"} {
+		config += "define('" + key + "', '" + base64.RawURLEncoding.EncodeToString(salts[i*48:(i+1)*48]) + "');\n"
+	}
+	config += "$table_prefix = 'wp_';\ndefine('WP_DEBUG', false);\nif (!defined('ABSPATH')) {\n    define('ABSPATH', __DIR__ . '/');\n}\nrequire_once ABSPATH . 'wp-settings.php';\n"
+	// It holds the database password. Besides the site, only the panel and nginx get in, through the folder's ACLs like everywhere else.
+	if _, err := as(config, "sh", "-c", `umask 077 && cat > "$1"`, "sh", dir+"/wp-config.php"); err != nil {
+		return err
+	}
+	url := "http://" + w.Domain
+	if ssl {
+		url = "https://" + w.Domain
+	}
+	params, _ := json.Marshal(map[string]string{"dir": dir, "url": url, "host": w.Domain, "title": w.Title, "user": w.AdminUser, "email": w.AdminEmail, "password": adminPassword})
+	// What WordPress's own installer page does, without leaving the page open for whoever finds it first.
+	script := "<?php\n$p = json_decode(base64_decode('" + base64.StdEncoding.EncodeToString(params) + "'), true);\n" +
+		"define('WP_INSTALLING', true);\ndefine('WP_SITEURL', $p['url']);\ndefine('WP_HOME', $p['url']);\n$_SERVER['HTTP_HOST'] = $p['host'];\n" +
+		// No welcome mail: the panel shows the login, and sendmail blocks for good when the mail server is down.
+		"function wp_new_blog_notification() {}\n" +
+		"require $p['dir'] . '/wp-load.php';\nrequire ABSPATH . 'wp-admin/includes/upgrade.php';\n" +
+		"if (is_blog_installed()) {\n    fwrite(STDERR, 'the database already holds a WordPress');\n    exit(1);\n}\n" +
+		"wp_install($p['title'], $p['user'], $p['email'], true, '', $p['password']);\necho \"\\nwn-installed\\n\";\n"
+	out, err := as(script, "timeout", "300", "php"+php)
+	if err != nil {
+		return err
+	}
+	if !strings.HasSuffix(strings.TrimSpace(out), "wn-installed") {
+		return fmt.Errorf("the WordPress installer did not finish: %.300s", strings.TrimSpace(out))
+	}
+	_, err = as("", "sh", "-c", `mv -- "$1"/* "$2"/`, "sh", dir, root)
+	return err
+}
+
 func (a *Agent) pluginJobs() {
 	dirs, _ := os.ReadDir(a.Generated)
 	for _, d := range dirs {
 		kind := d.Name()
 		switch kind {
-		case "nginx", "databases", "mail", "removed", "cron", "restore", "sftp", "forwards", "protect":
+		case "nginx", "databases", "mail", "removed", "cron", "restore", "sftp", "forwards", "protect", "apps":
 			continue
 		}
 		if !d.IsDir() || !kindRe.MatchString(kind) || !exists(filepath.Join(a.Plugins, kind)) {

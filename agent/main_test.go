@@ -5,6 +5,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -991,5 +992,107 @@ func TestAliasesGetIntoTheCertificate(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(a.vhostFile("example.com")); string(got) != withAlias {
 		t.Errorf("installed:\n%s", got)
+	}
+}
+
+func TestInstallWordPress(t *testing.T) {
+	a, calls := setup(t, nil)
+	a.Vhosts, a.WordPressURL = filepath.ToSlash(t.TempDir()), "https://downloads.test/wp.tar.gz"
+	docroot := a.docroot("example.com")
+	conf := strings.ReplaceAll(string(golden(t, "ssl.conf")), root, docroot)
+	put(t, filepath.Join(a.Generated, "nginx", "example.com.conf"), []byte(conf))
+	put(t, filepath.Join(docroot, "index.html"), []byte("placeholder"))
+	sum := strings.Repeat("ab", 20)
+	var stdins []string
+	run0 := run
+	run = func(stdin, name string, args ...string) (string, error) {
+		out, err := run0(stdin, name, args...)
+		stdins = append(stdins, stdin)
+		switch call := strings.Join(args, " "); {
+		case strings.HasSuffix(call, ".sha1"):
+			return sum + "\n", nil
+		case strings.Contains(call, " sha1sum "):
+			return sum + "  wordpress.tar.gz\n", nil
+		case strings.Contains(call, " php8.2"):
+			return "Notice: something\n\nwn-installed\n", nil
+		}
+		return out, err
+	}
+	defer func() { run = run0 }()
+	job := func(name, body string) string {
+		f := filepath.Join(a.Generated, "apps", name)
+		put(t, f, []byte(body))
+		a.jobs("apps", a.appJob)
+		return f
+	}
+	good := `{"action":"wordpress","domain":"example.com","title":"Bob's \"Shop\"","admin_user":"boss","admin_email":"boss@example.org","admin_password":"` + sealed + `","db_name":"bob_wp1","db_user":"bob_wp1","db_password":"` + sealed + `"}`
+	if f := job("1.json", good); exists(f) || exists(f+".failed") {
+		t.Fatalf("job not consumed; ran %q", *calls)
+	}
+	as := "runuser -u " + siteUser("example.com") + " -- "
+	stage := a.Vhosts + "/example.com/.wn-wordpress"
+	for _, want := range []string{
+		as + "curl -fsSL --max-time 300 -o " + stage + "/wordpress.tar.gz https://downloads.test/wp.tar.gz",
+		as + "tar -xzf " + stage + "/wordpress.tar.gz -C " + stage,
+		as + "timeout 300 php8.2",
+		as + `sh -c mv -- "$1"/* "$2"/ sh ` + stage + "/wordpress " + docroot,
+		as + "rm -rf -- " + stage,
+	} {
+		if !ran(calls, want) {
+			t.Errorf("did not run %q; ran %q", want, *calls)
+		}
+	}
+	all := strings.Join(stdins, "\n")
+	if !strings.Contains(all, "define('DB_NAME', 'bob_wp1');") || !strings.Contains(all, "define('DB_PASSWORD', '"+sealedPlain+"');") || strings.Count(all, "_SALT', '") != 4 {
+		t.Errorf("wp-config.php:\n%s", all)
+	}
+	// The title with its quotes travels as data, not as PHP source.
+	b64 := regexp.MustCompile(`base64_decode\('([A-Za-z0-9+/=]+)'\)`).FindStringSubmatch(all)
+	var params map[string]string
+	if b64 != nil {
+		raw, _ := base64.StdEncoding.DecodeString(b64[1])
+		json.Unmarshal(raw, &params)
+	}
+	if params["title"] != `Bob's "Shop"` || params["url"] != "https://example.com" || params["password"] != sealedPlain || strings.Contains(all, "Bob's") {
+		t.Errorf("installer parameters: %v", params)
+	}
+	if report, _ := os.ReadFile(filepath.Join(a.StatusDir, "apps", "example.com.json")); !strings.Contains(string(report), `"state":"installed"`) {
+		t.Errorf("report: %s", report)
+	}
+
+	// Refused before anything is downloaded: a folder with content, and anything odd in the job.
+	n := len(*calls)
+	put(t, filepath.Join(docroot, "shop.php"), nil)
+	if f := job("2.json", good); !exists(f + ".failed") {
+		t.Error("installed over an existing site")
+	}
+	if report, _ := os.ReadFile(filepath.Join(a.StatusDir, "apps", "example.com.json")); !strings.Contains(string(report), `"state":"failed"`) || !strings.Contains(string(report), "not empty") {
+		t.Errorf("report: %s", report)
+	}
+	os.Remove(filepath.Join(docroot, "shop.php"))
+	for i, bad := range []string{
+		strings.Replace(good, "example.com", "ghost.com", 1),
+		strings.Replace(good, `"boss"`, `"x'; system('id'); //"`, 1),
+		strings.Replace(good, "boss@example.org", "boss@example.org'", 1),
+		strings.Replace(good, `"db_name":"bob_wp1"`, `"db_name":"x'); drop"`, 1),
+		strings.Replace(good, `"admin_password":"`+sealed, `"admin_password":"v1.broken`, 1),
+		strings.Replace(good, "wordpress", "shell", 1),
+	} {
+		if f := job(string(rune('a'+i))+".json", bad); !exists(f+".failed") || len(*calls) != n {
+			t.Errorf("acted on %s", bad)
+		}
+	}
+
+	// A download that does not match its checksum is not unpacked.
+	sum = strings.Repeat("cd", 20)
+	run1 := run
+	run = func(stdin, name string, args ...string) (string, error) {
+		if strings.Contains(strings.Join(args, " "), " sha1sum ") {
+			return strings.Repeat("00", 20) + "  wordpress.tar.gz\n", nil
+		}
+		return run1(stdin, name, args...)
+	}
+	if f := job("3.json", good); !exists(f+".failed") || strings.Count(strings.Join(*calls, "\n"), "tar -xzf") != 1 {
+		t.Errorf("unpacked a download with the wrong checksum; ran %q", *calls)
 	}
 }

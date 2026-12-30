@@ -925,3 +925,46 @@ fn the_panels_own_address_cannot_become_a_site_or_an_alias() {
     assert_eq!(site.count("SELECT COUNT(*) FROM domain_aliases WHERE name = 'fine.example.com'"), 1);
     assert_eq!(site.count("SELECT COUNT(*) FROM domain_aliases"), 1);
 }
+
+#[test]
+fn wordpress_install_creates_the_database_and_hands_the_agent_sealed_logins() {
+    let site = site();
+    let id = with_alice_domain(&site);
+    let mut alice = site.login("alice");
+    let url = format!("/domains/{id}/wordpress");
+    alice.get(&format!("/domains/{id}"));
+    // Refused before anything is created: odd user names, no title.
+    for (title, user) in [("", "boss"), ("Shop", "x'; system('id'); //"), ("Shop", "ab")] {
+        alice.post(&url, &[("title", title), ("admin_user", user), ("admin_email", "boss@example.org")]);
+    }
+    assert_eq!(site.count("SELECT COUNT(*) FROM databases"), 0);
+
+    let page = alice.post(&url, &[("title", "Alice's <Shop>"), ("admin_user", "boss"), ("admin_email", "Boss@Example.org")]);
+    assert_eq!(page.status, 200);
+    let password = between(&page.text, r#"id="wp-secret">"#, "<").unwrap().to_string();
+    assert_eq!(password.len(), 24);
+    assert_eq!(site.count(&format!("SELECT COUNT(*) FROM databases WHERE name = 'alice_wp{id}' AND domain_id = {id}")), 1);
+    let job = &site.generated("apps")[0].1;
+    for part in [r#""action":"wordpress""#, r#""domain":"alice-shop.com""#, r#""title":"Alice's <Shop>""#, r#""admin_user":"boss""#, r#""admin_email":"boss@example.org""#, r#""admin_password":"v1."#, r#""db_password":"v1."#] {
+        assert!(job.contains(part), "{part} missing in {job}");
+    }
+    assert!(job.contains(&format!(r#""db_name":"alice_wp{id}""#)) && !job.contains(&password), "{job}");
+    assert_eq!(site.generated("databases").len(), 1);
+
+    // The agent's verdict shows on the site's page; the reason only to admins.
+    std::fs::create_dir_all(site.dir.join("status/apps")).unwrap();
+    std::fs::write(site.dir.join("status/apps/alice-shop.com.json"), r#"{"app":"wordpress","state":"failed","message":"curl: /var/www secret path"}"#).unwrap();
+    let page = alice.get(&format!("/domains/{id}")).text;
+    assert!(page.contains(">failed<") && !page.contains("secret path"));
+    std::fs::write(site.dir.join("status/apps/alice-shop.com.json"), r#"{"app":"wordpress","state":"installed"}"#).unwrap();
+    assert!(alice.get(&format!("/domains/{id}")).text.contains(">installed<"));
+
+    // A site with files of its own is not overwritten, and nobody installs into someone else's site.
+    std::fs::write(site.dir.join("vhosts/alice-shop.com/httpdocs/shop.php"), "<?php").unwrap();
+    alice.post(&url, &[("title", "Again"), ("admin_user", "boss"), ("admin_email", "boss@example.org")]);
+    let mut mallory = site.login("mallory");
+    mallory.get("/dashboard");
+    mallory.post(&url, &[("title", "Mine"), ("admin_user", "mallory"), ("admin_email", "m@example.org")]);
+    assert_eq!(site.generated("apps").len(), 1);
+    assert_eq!(site.count("SELECT COUNT(*) FROM databases"), 1);
+}

@@ -12,7 +12,7 @@
 # per check and exits non-zero if any failed.
 set -u
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq >/dev/null && apt-get install -y -qq nginx php8.4-fpm php8.4-mysql mariadb-server postfix acl cron curl openssl gzip procps openssh-server openssh-client sshpass dovecot-core dovecot-lmtpd opendkim jq >/dev/null 2>&1 || { echo "FAIL install"; exit 1; }
+apt-get update -qq >/dev/null && apt-get install -y -qq nginx php8.4-fpm php8.4-cli php8.4-mysql mariadb-server postfix acl cron curl openssl gzip procps openssh-server openssh-client sshpass dovecot-core dovecot-lmtpd opendkim jq >/dev/null 2>&1 || { echo "FAIL install"; exit 1; }
 
 # Containers have no systemd: map the two things the agent asks of it onto the init scripts.
 cat > /usr/local/bin/systemctl <<'S'
@@ -59,7 +59,7 @@ U=$(site_user example.com); O=$(site_user other.com)
 # The services reload in the background, so every run is followed by a short wait.
 agent() { PANEL_SECRET=test /agent -once >>/tmp/agent.log 2>&1; sleep 2; }
 
-mkdir -p $G/nginx $G/cron $G/databases $G/sftp $G/mail $G/forwards $G/restore $G/removed $G/protect
+mkdir -p $G/nginx $G/cron $G/databases $G/sftp $G/mail $G/forwards $G/restore $G/removed $G/protect $G/apps
 for d in example.com other.com; do
   mkdir -p $V/$d/httpdocs
   printf '<?php echo "php-ok ", ini_get("memory_limit"), " ", ini_get("upload_max_filesize"), " ", posix_getpwuid(posix_geteuid())["name"];' > $V/$d/httpdocs/index.php
@@ -74,6 +74,12 @@ echo '{"action":"set","domain":"example.com","password":"'$SEALED'"}' > $G/sftp/
 echo '{"action":"set","address":"info@example.com","password":"'$SEALED'","quota_mb":100}' > $G/mail/1-000001-set.json
 echo '{"action":"set","domain":"example.com","path":"secret","user":"bob","password":"'$SEALED'"}' > $G/protect/1-000001-set.json
 echo '{"action":"set","domain":"other.com","path":"","user":"bob","password":"'$SEALED'"}' > $G/protect/1-000002-set.json
+# A third, empty site that gets WordPress.
+WP=wp.example.org; X=$(site_user $WP)
+mkdir -p $V/$WP/httpdocs && echo placeholder > $V/$WP/httpdocs/index.html && chown -R webnoobs: $V/$WP
+sed "s/php8.3/php8.4/; s/example\.com/$WP/g" /src/testdata/plain.conf > $G/nginx/$WP.conf
+echo '{"action":"create","name":"wp_site","user":"wp_site","password":"'$SEALED'"}' > $G/databases/1-000002-create.json
+echo '{"action":"wordpress","domain":"'$WP'","title":"My Little Shop","admin_user":"boss","admin_email":"boss@example.org","admin_password":"'$SEALED'","db_name":"wp_site","db_user":"wp_site","db_password":"'$SEALED'"}' > $G/apps/1-000001-wordpress.json
 echo '{"forwards":[{"from":"*","to":"all@example.org"},{"from":"sales","to":"boss@example.org"}]}' > $G/forwards/example.com.json
 
 fails=0
@@ -89,6 +95,10 @@ check "the right login opens it, a wrong one does not"                    '[ "$(
 check "the rest of the site stays open"                                   '[ "$(code example.com /)" = 200 ]'
 check "a whole site can be protected, certificate renewal stays possible" '[ "$(code other.com /)$(code other.com /secret/notes.txt)" = 401401 ] && [ "$(code other.com /.well-known/acme-challenge/token)$(code other.com /.well-known/acme-challenge/missing)" = 200401 ] && [ "$(code other.com / -u bob:$PLAIN)" = 200 ]'
 check "another site cannot read the login file"                           '! su -s /bin/sh $O -c "cat /etc/webnoobs/protect/example.com/*" && su -s /bin/sh www-data -c "cat /etc/webnoobs/protect/example.com/*"'
+check "WordPress: installed, and the panel is told so"                    'grep -q "\"state\":\"installed\"" $S/apps/$WP.json'
+check "WordPress: the site shows the chosen title"                        'page $WP | grep -q "My Little Shop"'
+check "WordPress: the admin signs in with the password from the job"      'curl -s -o /dev/null -D - -H "Host: $WP" --data-urlencode "log=boss" --data-urlencode "pwd=$PLAIN" http://127.0.0.1/wp-login.php | grep -qi "^location: http://$WP/wp-admin/" && [ "$(code $WP /wp-login.php --data log=boss\&pwd=wrong)" = 200 ]'
+check "WordPress: another site cannot read its config; nothing is left over" '[ "$(stat -c "%U" $V/$WP/httpdocs/wp-config.php)" = "$X" ] && su -s /bin/sh $X -c "cat $V/$WP/httpdocs/wp-config.php" && ! su -s /bin/sh $U -c "cat $V/$WP/httpdocs/wp-config.php" && [ ! -e $V/$WP/.wn-wordpress ]'
 check "the agent reported the vhost as applied"                           'grep -q "\"state\":\"applied\"" $S/example.com.json'
 check "the panel user can write into the site (ACL)"                      'su -s /bin/sh webnoobs -c "touch $V/example.com/httpdocs/from-panel"'
 check "PHP of the site can write into it"                                 'su -s /bin/sh $U -c "touch $V/example.com/httpdocs/from-php"'
@@ -202,11 +212,16 @@ if [ -f /panel ]; then
   check "panel: a removed alias leaves the vhost and the certificate"       '! grep -q shop-alias /etc/nginx/sites-enabled/webnoobs-$D.conf && ! san | grep -q shop-alias && [ "$(curl -sk --resolve $D:443:127.0.0.1 https://$D/)" = "from-panel $W" ]'
   check "panel: the site's access log arrives"                              'api GET /domains/$ID/logs | jq -r .data.access | grep -q "GET / "'
   check "panel: the dashboard data shows the agent and nginx as running"    '[ "$(api GET /server | jq -r .data.agent.services.nginx)" = active ]'
+  BID=$(api POST /domains '{"name":"blog.example.net","php_version":"8.4"}' | jq -r .data.id); agent
+  WPJ=$(api POST /domains/$BID/wordpress '{"title":"Panel Blog","admin_user":"editor","admin_email":"editor@example.org"}'); agent
+  check "panel: WordPress installed from the panel shows as installed"      '[ "$(api GET /domains/$BID | jq -r .data.app.state)" = installed ] && page blog.example.net | grep -q "Panel Blog"'
+  check "panel: the WordPress admin password it showed signs in"            'curl -s -o /dev/null -D - -H "Host: blog.example.net" --data-urlencode "log=editor" --data-urlencode "pwd=$(echo "$WPJ" | jq -r .data.admin_password)" http://127.0.0.1/wp-login.php | grep -qi "^location: http://blog.example.net/wp-admin/"'
+  check "panel: a second install into the same site is refused"             '[ "$(api POST /domains/$BID/wordpress "{\"title\":\"x\",\"admin_user\":\"editor\",\"admin_email\":\"editor@example.org\"}" | jq -r .error.status)" = 422 ]'
   api DELETE /domains/$ID >/dev/null; agent
   check "panel: a deleted site is archived and no longer served"            '[ ! -e $V/$D ] && ls /var/lib/webnoobs-agent/archive/$D-*.tar.gz && [ "$(page $D)" != "from-panel $W" ]'
   check "panel: no failed job"                                              '! ls $G/*/*.failed'
   [ $fails -eq 0 ] || { echo "--- panel log ---"; tail -20 /tmp/panel.log; echo "$DB"; api GET /domains/$ID; }
 fi
 
-[ $fails -eq 0 ] || { echo "--- agent log ---"; cat /tmp/agent.log; echo "--- mail log ---"; tail -30 /var/log/postfix.log; cat /tmp/opendkim.err; doveadm log errors | tail -5; }
+[ $fails -eq 0 ] || { echo "--- agent log ---"; cat /tmp/agent.log; cat $S/apps/*.json; echo "--- mail log ---"; tail -30 /var/log/postfix.log; cat /tmp/opendkim.err; doveadm log errors | tail -5; }
 echo "$fails check(s) failed"; [ $fails -eq 0 ]

@@ -92,6 +92,7 @@ Email the customer the temporary password (they must change it at first sign-in)
 | GET, POST | `/domains/:id/mailboxes` | POST: `local_part`, `password`, `quota_mb?` |
 | GET, POST | `/domains/:id/forwards` | POST: `local_part` (`*` = catch-all), `destination` |
 | DELETE | `/domains/:id/forwards/:forwardId` | |
+| POST | `/domains/:id/wordpress` | Installs WordPress into an empty site. Body: `title`, `admin_user`, `admin_email`. Creates the database; `admin_password` is returned once. Poll `app.state` on the domain: `installed` or `failed` |
 | GET, POST | `/domains/:id/aliases` | More names for the same site. POST: `name` (without `www.`; the www name is added too). With HTTPS on, the DNS of the alias must point here before it is added |
 | DELETE | `/domains/:id/aliases/:aliasId` | |
 | GET, POST | `/domains/:id/protected` | Password-protected folders. POST: `path` (folder below the web root, empty = whole site), `username`, `password`; replaces the login of a folder that has one. `active` in the answer turns true once the server asks for the login |

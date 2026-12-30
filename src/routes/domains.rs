@@ -5,7 +5,7 @@ use crate::html::{on, Html};
 use crate::http::Resp;
 use crate::provision::docroot;
 use crate::services::domains::{self, Domain};
-use crate::services::{aliases, protect};
+use crate::services::{aliases, apps, protect};
 use crate::session::User;
 use crate::sys::format_date;
 use crate::validate::Input;
@@ -191,6 +191,40 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
         sftp_buttons
     );
 
+    let wp_state = match apps::status(rq.cx, &domain) {
+        Some((state, _)) if state == "installed" => html!(r#"<em class="pill lime">installed</em>"#),
+        // The reason can name paths and commands of the server, so only admins see it.
+        Some((_, reason)) if user.is_admin => html!(r#"<em class="pill red">failed</em> <span class="mono">{}</span>"#, reason),
+        Some(_) => html!(r#"<em class="pill red">failed</em>"#),
+        None => html!(""),
+    };
+    let wp_form = (!locked && !domain.suspended()).then(|| {
+        html!(
+            r#"<form method="post" action="{}/wordpress" class="form">
+          {}
+          <div class="grid-fields">
+            <label class="span-2">Site title <input name="title" required maxlength="100"></label>
+            <label>Admin user name <input name="admin_user" required minlength="3" maxlength="32" class="mono" value="{}" autocapitalize="none" spellcheck="false"></label>
+            <label class="span-2">Admin email <input type="email" name="admin_email" required maxlength="254" value="{}"></label>
+          </div>
+          <div class="actions"><button class="button primary" type="submit">Install WordPress</button></div>
+        </form>"#,
+            base,
+            csrf_field(rq),
+            user.username,
+            user.email
+        )
+    });
+    let wp_card = html!(
+        r#"<section class="card" id="wordpress">
+        <div class="card-head"><h2>WordPress</h2>{}</div>
+        <p class="muted">Installs the current WordPress into this site with its own database and an admin account. The site must still be empty. Turn on HTTPS before you install: WordPress remembers the address it was set up with.</p>
+        {}
+      </section>"#,
+        wp_state,
+        wp_form
+    );
+
     let (_, alias_list) = aliases::list(rq.cx, &rq.actor(), domain.id)?;
     let alias_rows: Vec<Html> = alias_list
         .iter()
@@ -251,13 +285,14 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
         )
     });
     let sftp = html!(
-        r#"{}{}
+        r#"{}{}{}
       <section class="card" id="protected">
         <div class="card-head"><h2>Password-protected folders</h2></div>
         <p class="muted">Visitors must sign in before they see anything in the folder. Protecting a folder again replaces its login.</p>
         {}
         {}
       </section>"#,
+        wp_card,
         alias_card,
         sftp,
         folder_rows,
@@ -419,6 +454,37 @@ pub fn register(r: &mut Routes) {
             domain.id
         );
         rq.page("SFTP password", "domains", body)
+    });
+
+    post(r, "/domains/:id/wordpress", |rq| {
+        let (domain, done) = apps::install_wordpress(rq.cx, &rq.actor(), rq.id("id"), &rq.form)?;
+        let body = html!(
+            r#"
+    {}
+    <section class="card secret-card">
+      <dl class="facts">
+        <dt>Sign in at</dt><dd class="mono" translate="no">{}/wp-admin/</dd>
+        <dt>User</dt><dd class="mono" translate="no">{}</dd>
+        <dt>Password</dt><dd><code class="secret" id="wp-secret">{}</code> <button class="button small secondary" type="button" data-copy="wp-secret" data-copied="Copied">Copy</button></dd>
+        <dt>Database</dt><dd class="mono" translate="no">{}</dd>
+      </dl>
+      <div class="actions"><a class="button primary" href="/domains/{}#wordpress">I saved it</a></div>
+    </section>"#,
+            page_head(
+                t("WordPress is being installed"),
+                Head {
+                    kicker: Some(html!(r#"<a href="/domains/{}">{}</a> / WordPress"#, domain.id, domain.name)),
+                    intro: text("It takes about a minute. Copy the password now. It is not stored anywhere in the panel, so this is the only time you will see it."),
+                    ..Head::default()
+                }
+            ),
+            done.url,
+            done.admin_user,
+            done.admin_password,
+            done.database,
+            domain.id
+        );
+        rq.page("WordPress is being installed", "domains", body)
     });
 
     post(r, "/domains/:id/aliases", |rq| {

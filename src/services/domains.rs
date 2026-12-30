@@ -166,6 +166,7 @@ pub fn serialize(cx: Cx, d: &Domain) -> Res<Value> {
         "sftp_enabled": d.sftp_enabled,
         "sftp_user": site_user(&d.name),
         "dkim_record": dkim_record(cx, d),
+        "app": super::apps::status(cx, d).map(|(state, _)| json!({ "name": "wordpress", "state": state })),
     });
     if let Some(n) = d.mailbox_count {
         out["mailbox_count"] = json!(n);

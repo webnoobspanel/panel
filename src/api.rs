@@ -10,7 +10,7 @@ use crate::db;
 use crate::error::{http, Error, Res};
 use crate::files::Entry;
 use crate::http::{client_ip, Match, Params, Req, Resp, Router};
-use crate::services::{aliases, backups, cron, forwards, protect, databases, domains, files, mailboxes, tokens, users, Actor};
+use crate::services::{aliases, apps, backups, cron, forwards, protect, databases, domains, files, mailboxes, tokens, users, Actor};
 use crate::sys::{self, iso, now};
 use crate::validate::{self as v, Input};
 use crate::Cx;
@@ -159,6 +159,12 @@ pub fn routes() -> Router<ApiRoute> {
     def!("DELETE", "/domains/:id/cron/:jobId", "Delete a scheduled task.", false, |c| {
         let (domain, job) = cron::remove(c.cx, c.actor, c.id("id"), c.id("jobId"))?;
         ok(cron::serialize(&job, &domain))
+    });
+
+    // ---- applications ----
+    def!("POST", "/domains/:id/wordpress", "Install WordPress into an empty site. Body: title, admin_user, admin_email. Creates the database; the admin password is returned once. `app` on the domain shows how it went.", false, |c| {
+        let (domain, done) = apps::install_wordpress(c.cx, c.actor, c.id("id"), &c.body)?;
+        created(json!({ "domain_id": domain.id, "url": done.url, "admin_user": done.admin_user, "admin_password": done.admin_password, "database": done.database }))
     });
 
     // ---- aliases ----
