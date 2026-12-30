@@ -1,0 +1,32 @@
+// Nightly backups are made and kept by the agent. The panel reads the list it
+// publishes and can ask for one to be put back.
+use super::domains::{domain_for, writable_domain_for, Domain};
+use super::{audit, Actor};
+use crate::error::{http, Res};
+use crate::provision::write_restore_job;
+use crate::Cx;
+
+fn is_day(v: &str) -> bool {
+    v.len() == 10 && v.starts_with("20") && v.chars().enumerate().all(|(i, c)| if i == 4 || i == 7 { c == '-' } else { c.is_ascii_digit() })
+}
+
+/// The days a backup exists for, newest first.
+pub fn list(cx: Cx, actor: &Actor, domain_id: i64) -> Res<(Domain, Vec<String>)> {
+    let domain = domain_for(cx, &actor.user, domain_id)?;
+    let file = cx.app.cfg.status_dir.join("backups").join(format!("{}.json", domain.name));
+    let mut days: Vec<String> = std::fs::read_to_string(file).ok().and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
+    days.retain(|d| is_day(d));
+    days.sort_by(|a, b| b.cmp(a));
+    Ok((domain, days))
+}
+
+/// Asks the agent to replace the site's files with those of that day. Databases and mail stay as they are.
+pub fn restore(cx: Cx, actor: &Actor, domain_id: i64, day: &str) -> Res<Domain> {
+    let domain = writable_domain_for(cx, &actor.user, domain_id)?;
+    if !list(cx, actor, domain_id)?.1.iter().any(|d| d == day) {
+        return http(404, "There is no backup for that day.");
+    }
+    write_restore_job(cx, &domain.name, day)?;
+    audit(cx, actor, "backup.restore", Some(&format!("{} {day}", domain.name)))?;
+    Ok(domain)
+}

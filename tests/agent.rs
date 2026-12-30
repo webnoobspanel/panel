@@ -31,6 +31,18 @@ fn the_agent_applies_what_the_panel_writes() {
     let db_password = between(&created.text, r#"id="db-secret">"#, "<").unwrap().to_string();
     root.post("/domains/2/delete", &[]);
 
+    // A backup from "last night", then the site is defaced and the owner asks for the backup.
+    let index = site.dir.join("vhosts/example.com/httpdocs/index.html");
+    let original = fs::read_to_string(&index).unwrap();
+    fs::create_dir_all(site.dir.join("backups/example.com")).unwrap();
+    fs::create_dir_all(site.dir.join("status/backups")).unwrap();
+    let packed = Command::new("tar").args(["--acls", "-czf"]).arg(site.dir.join("backups/example.com/2026-01-03.tar.gz")).arg("-C").arg(site.dir.join("vhosts")).args(["--", "example.com"]).status().unwrap();
+    assert!(packed.success());
+    fs::write(site.dir.join("status/backups/example.com.json"), r#"["2026-01-03"]"#).unwrap();
+    fs::write(&index, "defaced").unwrap();
+    root.get("/domains/1/backups");
+    assert_eq!(root.post("/domains/1/backups/restore", &[("day", "2026-01-03")]).status, 303);
+
     // Stand-ins: each records its arguments and stdin; certbot also "issues" the certificate.
     let dir = &site.dir;
     let bin = dir.join("bin");
@@ -42,7 +54,8 @@ fn the_agent_applies_what_the_panel_writes() {
         fs::write(&file, format!("#!/bin/sh\necho \"{name} $*\" >> \"$WN_LOG\"\ncat >> \"$WN_LOG\"\n{extra}")).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
     };
-    for name in ["nginx", "systemctl", "mysql", "postmap", "useradd", "userdel", "chown", "chmod", "setfacl"] {
+    // gzip stays real: tar calls it.
+    for name in ["nginx", "systemctl", "mysql", "mysqldump", "postmap", "useradd", "userdel", "chown", "chmod", "setfacl"] {
         stub(name, "");
     }
     // No site has an account yet.
@@ -53,7 +66,7 @@ fn the_agent_applies_what_the_panel_writes() {
     let out = Command::new(agent)
         .args(["-once", "-generated", &path("generated"), "-vhosts", &path("vhosts"), "-key", &path("secret.key")])
         .args(["-nginx-dir", &path("etc/nginx"), "-php-dir", &path("etc/php"), "-letsencrypt-dir", &path("etc/letsencrypt")])
-        .args(["-archive", &path("archive"), "-plugins", &path("plugins"), "-mail-dir", &path("mail"), "-cron-dir", &path("etc/cron.d"), "-backup-dir", "", "-status", &path("status")])
+        .args(["-archive", &path("archive"), "-plugins", &path("plugins"), "-mail-dir", &path("mail"), "-cron-dir", &path("etc/cron.d"), "-backup-dir", &path("backups"), "-status", &path("status")])
         .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()))
         .env("WN_LOG", &log)
         .env_remove("PANEL_SECRET")
@@ -61,7 +74,7 @@ fn the_agent_applies_what_the_panel_writes() {
         .unwrap();
     let agent_log = String::from_utf8_lossy(&out.stderr).to_string();
     assert!(out.status.success(), "{agent_log}");
-    let commands = fs::read_to_string(&log).unwrap();
+    let commands = String::from_utf8_lossy(&fs::read(&log).unwrap()).to_string();
 
     // The vhost passed the agent's line-by-line check and is installed byte for byte.
     let generated = fs::read_to_string(dir.join("generated/nginx/example.com.conf")).unwrap();
@@ -90,6 +103,10 @@ fn the_agent_applies_what_the_panel_writes() {
     // The panel now knows its config is live.
     assert!(root.get("/domains/1").text.contains(r#"<em class="pill lime">live</em>"#), "{agent_log}");
 
+    // The restore brought the files back and left nothing behind.
+    assert_eq!(fs::read_to_string(&index).unwrap(), original, "{agent_log}");
+    assert!(!dir.join("vhosts/example.com.before-restore").exists());
+
     // The deleted site was archived before its files went away.
     assert!(!dir.join("vhosts/gone.com").exists(), "{agent_log}");
     let archived: Vec<String> = fs::read_dir(dir.join("archive")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
@@ -97,7 +114,7 @@ fn the_agent_applies_what_the_panel_writes() {
     assert!(dir.join("vhosts/example.com/httpdocs/index.html").exists());
 
     // Every job was consumed and none failed.
-    for kind in ["databases", "mail", "removed"] {
+    for kind in ["databases", "mail", "removed", "restore"] {
         assert!(site.generated(kind).is_empty(), "{kind}: {agent_log}");
         assert_eq!(fs::read_dir(dir.join("generated").join(kind)).map(|d| d.count()).unwrap_or(0), 0, "{kind}: {agent_log}");
     }

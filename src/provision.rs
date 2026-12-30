@@ -206,6 +206,12 @@ pub fn write_mail_job(cx: Cx, action: &str, local_part: &str, domain: &str, pass
     write_job(cx, "mail", &format!("{action}-{address}"), job)
 }
 
+/// Asks the agent to put a site's files back from its nightly backup of that day (YYYY-MM-DD).
+pub fn write_restore_job(cx: Cx, domain: &str, day: &str) -> Res<()> {
+    let name = hostname(domain)?;
+    write_job(cx, "restore", &name, json!({ "domain": name, "day": day, "at": iso(now()) }))
+}
+
 pub fn remove_domain_config(cx: Cx, domain: &str) -> Res<()> {
     let name = hostname(domain)?;
     let generated = &cx.app.cfg.generated_dir;

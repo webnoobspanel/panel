@@ -29,6 +29,7 @@ from the repository root.
 | `mail/*.json` | `set` / `delete`. Maintains `/etc/webnoobs/mail/passwd` (Dovecot passwd-file, SHA512-CRYPT) and `mailboxes` + `domains` (Postfix maps, `postmap`ped) |
 | `cron/<domain>.json` | The site's scheduled tasks, installed as `/etc/cron.d/wn-<hash>`. Every task runs as the site's own account in its web root. Schedules are five plain cron fields; a list with anything else is not installed at all |
 | (nothing, once a day after 03:00) | Backup: one `tar.gz` per site and one `mysqldump` of all databases in `/var/lib/webnoobs-agent/backups/`, the newest 7 kept (`-backup-keep`). Mailboxes are not included |
+| `restore/*.json` | Puts a site's files back from the nightly backup of the requested day. The current files are set aside and come back if unpacking fails. Databases and mail are not touched |
 | `removed/<domain>.json` | Site directory is archived to `/var/lib/webnoobs-agent/archive/` and only then deleted. Skipped if the domain was added again |
 | `<kind>/*.json`, anything else | Handed to the plugin named `<kind>` |
 
@@ -74,6 +75,7 @@ Exit 0 means done, anything else marks the job failed.
 | `on-domain-removed` | `{"domain"}` |
 | `on-database-create`, `-password`, `-drop` | `{"name","user"}` |
 | `on-mail-set`, `on-mail-delete` | `{"address"}` |
+| `on-domain-restored` | `{"domain","day"}` |
 
 ```sh
 #!/bin/sh
@@ -91,6 +93,6 @@ has no pages for them yet:
 |---|---|
 | DNS zones | Not managed. Customers keep DNS at their registrar (see the main README) |
 | FTP / SSH accounts | None. Files are edited in the panel's file manager. Each site has a Unix account, but it has no password and no shell |
-| Backups in the panel | The agent makes nightly backups on the server, but the panel cannot list, download or restore them, and they are not copied off the machine. Restoring is manual: unpack the archive into the vhosts folder, feed the dump to `mysql` |
+| Backups off the machine, database restore | Backups stay on the same server. The panel lists a site's nightly backups and restores its files; a database is restored by hand from the dump (`backups/databases/`), and mailboxes are not backed up |
 | Firewall, fail2ban, statistics, webmail, spam filter, DKIM signing | Install and configure on the host yourself |
 | App installers (WordPress toolkit), Git deploy, Docker | None |

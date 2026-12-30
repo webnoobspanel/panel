@@ -10,7 +10,7 @@ use crate::db;
 use crate::error::{http, Error, Res};
 use crate::files::Entry;
 use crate::http::{client_ip, Match, Params, Req, Resp, Router};
-use crate::services::{cron, databases, domains, files, mailboxes, tokens, users, Actor};
+use crate::services::{backups, cron, databases, domains, files, mailboxes, tokens, users, Actor};
 use crate::sys::{self, iso, now};
 use crate::validate::{self as v, Input};
 use crate::Cx;
@@ -158,6 +158,14 @@ pub fn routes() -> Router<ApiRoute> {
     def!("DELETE", "/domains/:id/cron/:jobId", "Delete a scheduled task.", false, |c| {
         let (domain, job) = cron::remove(c.cx, c.actor, c.id("id"), c.id("jobId"))?;
         ok(cron::serialize(&job, &domain))
+    });
+
+    // ---- backups ----
+    def!("GET", "/domains/:id/backups", "List the days a backup of the site's files exists for.", false, |c| ok(json!(backups::list(c.cx, c.actor, c.id("id"))?.1)));
+    def!("POST", "/domains/:id/backups/restore", "Put the site's files back from a backup. Body: day (YYYY-MM-DD).", false, |c| {
+        let day = v::s(c.body.get("day"));
+        let domain = backups::restore(c.cx, c.actor, c.id("id"), &day)?;
+        ok(json!({ "domain": domain.name, "day": day, "state": "requested" }))
     });
 
     // ---- mailboxes ----

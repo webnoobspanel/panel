@@ -8,6 +8,7 @@ mod dashboard;
 mod databases;
 mod domains;
 mod files;
+mod backups;
 mod cron;
 mod mail;
 mod users;
@@ -37,6 +38,7 @@ pub fn register(r: &mut Routes) {
     domains::register(r);
     mail::register(r);
     cron::register(r);
+    backups::register(r);
     files::register(r);
     databases::register(r);
     users::register(r);

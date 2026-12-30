@@ -85,6 +85,7 @@ func (a *Agent) Pass() {
 	a.syncCron()
 	a.jobs("databases", a.databaseJob)
 	a.jobs("mail", a.mailJob)
+	a.jobs("restore", a.restoreJob)
 	a.removed()
 	a.pluginJobs()
 	a.backup(time.Now())
@@ -783,7 +784,18 @@ func (a *Agent) backup(now time.Time) {
 	for _, f := range sites {
 		if name := strings.TrimSuffix(filepath.Base(f), ".conf"); validHostname(name) {
 			dir := filepath.Join(a.BackupDir, name)
-			one(dir, []string{"tar", "-czf", filepath.Join(dir, day+".tar.gz"), "-C", a.Vhosts, "--", name})
+			// --acls: the panel and nginx reach a site through ACLs, a restore must bring them back.
+			one(dir, []string{"tar", "--acls", "-czf", filepath.Join(dir, day+".tar.gz"), "-C", a.Vhosts, "--", name})
+			// Tell the panel which days exist, so it can offer them for a restore.
+			days := []string{}
+			kept, _ := filepath.Glob(filepath.Join(dir, "20*.tar.gz"))
+			for _, k := range kept {
+				days = append(days, strings.TrimSuffix(filepath.Base(k), ".tar.gz"))
+			}
+			raw, _ := json.Marshal(days)
+			if err := writeAtomic(filepath.Join(a.StatusDir, "backups", name+".json"), raw, 0o644); err != nil {
+				log.Printf("backup: %v", err)
+			}
 		}
 	}
 	dump := filepath.Join(a.BackupDir, "databases", day+".sql")
@@ -791,6 +803,39 @@ func (a *Agent) backup(now time.Time) {
 		[]string{"mysqldump", "--single-transaction", "--all-databases", "--result-file=" + dump},
 		[]string{"gzip", "-f", dump})
 	log.Printf("backup: done for %s", day)
+}
+
+var dayRe = regexp.MustCompile(`^20[0-9]{2}-[0-9]{2}-[0-9]{2}$`)
+
+// restoreJob puts a site's files back as they were in a nightly backup. The
+// current files are set aside first and come back if unpacking fails.
+// Databases and mail are not touched.
+func (a *Agent) restoreJob(raw []byte) error {
+	var job struct{ Domain, Day string }
+	if err := json.Unmarshal(raw, &job); err != nil {
+		return err
+	}
+	if !validHostname(job.Domain) || !dayRe.MatchString(job.Day) || !exists(filepath.Join(a.Generated, "nginx", job.Domain+".conf")) {
+		return errors.New("bad restore request")
+	}
+	archive := filepath.Join(a.BackupDir, job.Domain, job.Day+".tar.gz")
+	if a.BackupDir == "" || !exists(archive) {
+		return errors.New("no such backup")
+	}
+	site := filepath.Join(a.Vhosts, job.Domain)
+	aside := site + ".before-restore" // not a valid domain name, so it cannot collide with a site
+	os.RemoveAll(aside)
+	if err := os.Rename(site, aside); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if _, err := run("", "tar", "--acls", "-xzf", archive, "-C", a.Vhosts, "--", job.Domain); err != nil {
+		os.RemoveAll(site)
+		os.Rename(aside, site)
+		return err
+	}
+	os.RemoveAll(aside)
+	a.hook("domain-restored", map[string]any{"domain": job.Domain, "day": job.Day})
+	return nil
 }
 
 // ---- plugins --------------------------------------------------------------
@@ -824,7 +869,7 @@ func (a *Agent) pluginJobs() {
 	for _, d := range dirs {
 		kind := d.Name()
 		switch kind {
-		case "nginx", "databases", "mail", "removed":
+		case "nginx", "databases", "mail", "removed", "cron", "restore":
 			continue
 		}
 		if !d.IsDir() || !kindRe.MatchString(kind) || !exists(filepath.Join(a.Plugins, kind)) {

@@ -464,7 +464,7 @@ func TestBackup(t *testing.T) {
 	}
 	a.backup(at(4))
 	for _, want := range []string{
-		"tar -czf " + filepath.Join(site, "2026-01-04.tar.gz") + " -C /var/www/vhosts -- example.com",
+		"tar --acls -czf " + filepath.Join(site, "2026-01-04.tar.gz") + " -C /var/www/vhosts -- example.com",
 		"mysqldump --single-transaction --all-databases --result-file=" + filepath.Join(a.BackupDir, "databases", "2026-01-04.sql"),
 		"gzip -f " + filepath.Join(a.BackupDir, "databases", "2026-01-04.sql"),
 	} {
@@ -475,6 +475,9 @@ func TestBackup(t *testing.T) {
 	// The fake tar wrote nothing, so the three old files are all there is: the oldest goes.
 	if left, _ := filepath.Glob(filepath.Join(site, "*")); len(left) != 2 || exists(filepath.Join(site, "2026-01-01.tar.gz")) {
 		t.Errorf("kept %q", left)
+	}
+	if list, _ := os.ReadFile(filepath.Join(a.StatusDir, "backups", "example.com.json")); string(list) != `["2026-01-02","2026-01-03"]` {
+		t.Errorf("backup list for the panel: %s", list)
 	}
 	n := len(*calls)
 	a.backup(at(5))
@@ -519,5 +522,40 @@ func TestStatusReport(t *testing.T) {
 	a.Pass()
 	if exists(a.statusFile("example.com")) {
 		t.Error("status outlived the site")
+	}
+}
+
+func TestRestore(t *testing.T) {
+	a, calls := setup(t, map[string]error{"tar --acls -xzf": errors.New("corrupt")})
+	a.Vhosts, a.BackupDir = filepath.Join(t.TempDir(), "vhosts"), filepath.Join(t.TempDir(), "backups")
+	live := filepath.Join(a.Vhosts, "example.com", "httpdocs", "index.html")
+	put(t, live, []byte("current"))
+	put(t, filepath.Join(a.BackupDir, "example.com", "2026-01-03.tar.gz"), []byte("x"))
+	put(t, filepath.Join(a.Generated, "nginx", "example.com.conf"), golden(t, "plain.conf"))
+	job := func(name, body string) string {
+		f := filepath.Join(a.Generated, "restore", name)
+		put(t, f, []byte(body))
+		a.jobs("restore", a.restoreJob)
+		return f
+	}
+
+	// Unpacking fails: the site is exactly as before.
+	if f := job("1.json", `{"domain":"example.com","day":"2026-01-03"}`); !exists(f + ".failed") {
+		t.Error("a failed restore was not marked failed")
+	}
+	if got, _ := os.ReadFile(live); string(got) != "current" {
+		t.Fatalf("site lost after a failed restore: %q", got)
+	}
+	// Requests the agent must not act on never reach tar.
+	n := len(*calls)
+	for i, bad := range []string{
+		`{"domain":"example.com","day":"2026-01-02"}`,
+		`{"domain":"example.com","day":"../../etc"}`,
+		`{"domain":"ghost.com","day":"2026-01-03"}`,
+		`{"domain":"../example.com","day":"2026-01-03"}`,
+	} {
+		if f := job(string(rune('a'+i))+".json", bad); !exists(f+".failed") || len(*calls) != n {
+			t.Errorf("acted on %s", bad)
+		}
 	}
 }

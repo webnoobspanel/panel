@@ -529,3 +529,33 @@ fn the_domain_page_shows_what_the_agent_reported() {
     fs::write(site.dir.join("status/alice-shop.com.json"), "not json").unwrap();
     assert_eq!(alice.get(&url).status, 200);
 }
+
+#[test]
+fn backups_are_listed_from_the_agents_report_and_only_real_ones_can_be_restored() {
+    let site = site();
+    let id = with_alice_domain(&site);
+    let mut alice = site.login("alice");
+    let url = format!("/domains/{id}/backups");
+    assert!(alice.get(&url).text.contains("No backups yet."));
+
+    fs::create_dir_all(site.dir.join("status/backups")).unwrap();
+    fs::write(site.dir.join("status/backups/alice-shop.com.json"), r#"["2026-01-02","2026-01-03","../../etc","<b>x</b>"]"#).unwrap();
+    let page = alice.get(&url).text;
+    assert!(page.find("2026-01-03").unwrap() < page.find("2026-01-02").unwrap(), "newest first");
+    assert!(!page.contains("etc") && !page.contains("<b>x"), "only real days are shown");
+
+    for day in ["2026-01-01", "../../etc", ""] {
+        alice.post(&format!("{url}/restore"), &[("day", day)]);
+    }
+    let mut mallory = site.login("mallory");
+    assert_eq!(mallory.get(&url).status, 404);
+    mallory.post(&format!("{url}/restore"), &[("day", "2026-01-03")]);
+    assert!(site.generated("restore").is_empty(), "nothing was requested yet");
+
+    alice.get(&url);
+    assert_eq!(alice.post(&format!("{url}/restore"), &[("day", "2026-01-03")]).status, 303);
+    let jobs = site.generated("restore");
+    let job: serde_json::Value = serde_json::from_str(&jobs[0].1).unwrap();
+    assert_eq!((jobs.len(), job["domain"].as_str(), job["day"].as_str()), (1, Some("alice-shop.com"), Some("2026-01-03")));
+    assert_eq!(site.count("SELECT COUNT(*) FROM audit_log WHERE action = 'backup.restore'"), 1);
+}

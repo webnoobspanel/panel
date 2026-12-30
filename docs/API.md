@@ -76,6 +76,8 @@ Email the customer the temporary password (they must change it at first sign-in)
 | GET | `/me` | token's user |
 | GET, POST | `/domains/:id/cron` | Scheduled tasks. POST: `schedule` (five cron fields), `command` (one line, no `%`) |
 | DELETE | `/domains/:id/cron/:jobId` | |
+| GET | `/domains/:id/backups` | Days a nightly backup of the site's files exists for |
+| POST | `/domains/:id/backups/restore` | `day` (`YYYY-MM-DD`). Files only; databases and mail stay |
 | GET | `/server` | admin. Uptime, load, memory, panel version |
 | GET, POST | `/users` | admin. POST: `username`, `email`, `role?`, `max_domains?`, `password?` |
 | GET, PATCH, DELETE | `/users/:id` | admin. PATCH: `email`, `max_domains` |
