@@ -1,0 +1,5 @@
+#!/bin/sh
+# Hook plugin: OpenDKIM reads its tables only at start, so pick up the key of a
+# domain that just got its first mailbox. Copy to /etc/webnoobs/plugins/ (mode 755).
+cat > /dev/null
+systemctl reload opendkim

@@ -61,6 +61,10 @@ fn the_agent_applies_what_the_panel_writes() {
     for name in ["nginx", "systemctl", "mysql", "mysqldump", "postmap", "groupadd", "usermod", "chpasswd", "useradd", "userdel", "chown", "chmod", "setfacl"] {
         stub(name, "");
     }
+    // The example plugin shipped with the agent, installed the way its header says.
+    fs::create_dir_all(dir.join("plugins")).unwrap();
+    fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/agent/plugins/on-mail-set"), dir.join("plugins/on-mail-set")).unwrap();
+    fs::set_permissions(dir.join("plugins/on-mail-set"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     // No site has an account yet.
     stub("id", "exit 1\n");
     stub("certbot", "while [ $# -gt 0 ]; do case \"$1\" in -d) [ -z \"$d\" ] && d=\"$2\";; --config-dir) c=\"$2\";; esac; shift; done\nmkdir -p \"$c/live/$d\" && touch \"$c/live/$d/fullchain.pem\"\n");
@@ -107,6 +111,8 @@ fn the_agent_applies_what_the_panel_writes() {
     // Every 2048-bit RSA key starts with the same 24 characters, none of which the page escapes.
     assert!(dkim.starts_with("v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEF") && root.get("/domains/1/mail").text.contains("MIIBIjANBgkqhkiG9w0BAQEF"), "{dkim}");
     assert!(fs::read_to_string(dir.join("mail/dkim.signingtable")).unwrap().contains("*@example.com wn._domainkey.example.com"));
+
+    assert!(commands.contains("systemctl reload opendkim"), "the example plugin did not run\n{commands}\n{agent_log}");
 
     // The forward is in the alias table.
     assert_eq!(fs::read_to_string(dir.join("mail/forwards")).expect(&agent_log), "sales@example.com boss@example.org\n");

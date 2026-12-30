@@ -74,7 +74,7 @@ non_smtpd_milters = inet:localhost:8891
 ```
 
 OpenDKIM reads its tables at start: `systemctl reload opendkim` after the first
-mailbox of a new domain (an `on-mail-set` hook plugin can do that).
+mailbox of a new domain, or install the hook plugin `plugins/on-mail-set`, which does that.
 
 ## SFTP wiring (once)
 
@@ -115,6 +115,8 @@ Exit 0 means done, anything else marks the job failed.
 | `on-mail-set`, `on-mail-delete` | `{"address"}` |
 | `on-domain-restored` | `{"domain","day"}` |
 | `on-sftp-set`, `on-sftp-disable` | `{"domain","user"}` |
+
+A ready-made one is in [`plugins/`](plugins): `on-mail-set` reloads OpenDKIM so a new mail domain is signed right away.
 
 ```sh
 #!/bin/sh
