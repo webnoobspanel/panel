@@ -28,6 +28,9 @@ func golden(t *testing.T, name string) []byte {
 	return b
 }
 
+// statOwner is what the fake "stat" reports as the owner of a site folder.
+var statOwner string
+
 // setup returns an agent on temp dirs and the list of commands it ran.
 // fail maps a command prefix to an error.
 func setup(t *testing.T, fail map[string]error) (*Agent, *[]string) {
@@ -53,6 +56,9 @@ func setup(t *testing.T, fail map[string]error) (*Agent, *[]string) {
 				return "", err
 			}
 		}
+		if name == "stat" {
+			return statOwner, nil
+		}
 		if name == "openssl" {
 			return "$6$salt$hash-of-" + strings.TrimSpace(stdin) + "\n", nil
 		}
@@ -61,6 +67,7 @@ func setup(t *testing.T, fail map[string]error) (*Agent, *[]string) {
 		}
 		return "", nil
 	}
+	statOwner = "webnoobs"
 	t.Cleanup(func() { run = old })
 	return a, &calls
 }
@@ -385,14 +392,19 @@ func TestSiteUser(t *testing.T) {
 }
 
 func TestSiteUserFailureKeepsTheVhostOut(t *testing.T) {
-	a, calls := setup(t, map[string]error{"id -u": errors.New("no such user"), "chown": errors.New("boom")})
+	a, _ := setup(t, map[string]error{"id -u": errors.New("no such user"), "chown": errors.New("boom")})
 	put(t, filepath.Join(a.Generated, "nginx", "example.com.conf"), golden(t, "plain.conf"))
 	a.Pass()
 	if exists(a.vhostFile("example.com")) {
 		t.Error("vhost installed although the site user could not be set up")
 	}
-	if !ran(calls, "userdel "+siteUser("example.com")) {
-		t.Error("the half set-up account was not removed")
+	// Once the folder is the account's, root does not touch the tree again, even for a changed vhost.
+	a2, calls := setup(t, nil)
+	statOwner = siteUser("example.com")
+	put(t, filepath.Join(a2.Generated, "nginx", "example.com.conf"), golden(t, "plain.conf"))
+	a2.Pass()
+	if !exists(a2.vhostFile("example.com")) || ran(calls, "chown") || ran(calls, "setfacl") || ran(calls, "useradd") {
+		t.Errorf("walked a site that was already handed over: %q", *calls)
 	}
 }
 

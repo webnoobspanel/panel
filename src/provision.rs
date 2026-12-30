@@ -144,6 +144,11 @@ pub fn sync_domain(cx: Cx, domain_id: i64) -> Res<()> {
             Ok(json!({ "schedule": r.get::<_, String>(0)?, "command": r.get::<_, String>(1)? }))
         })?,
     };
+    // A suspended site also loses its SFTP login. The password is not known here, so it stays off until the owner turns it on again.
+    if vhost.suspended && db::exists(cx.db, "SELECT 1 FROM domains WHERE id = ? AND sftp_enabled = 1", [domain_id])? {
+        db::exec(cx.db, "UPDATE domains SET sftp_enabled = 0 WHERE id = ?", [domain_id])?;
+        write_sftp_job(cx, &name, None)?;
+    }
     let file = generated.join("cron").join(format!("{name}.json"));
     if jobs.is_empty() {
         return remove_if_there(&file);

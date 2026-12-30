@@ -393,24 +393,27 @@ func siteUser(name string) string {
 // to be restarted to pick up a new group. Needs the acl package.
 func (a *Agent) ensureSiteUser(name string) (string, error) {
 	user, site := siteUser(name), a.Vhosts+"/"+name
-	if _, err := run("", "id", "-u", user); err == nil {
+	if _, err := run("", "id", "-u", user); err != nil {
+		if _, err := run("", "useradd", "--system", "--user-group", "--no-create-home", "--home-dir", site, "--shell", "/usr/sbin/nologin", user); err != nil {
+			return "", err
+		}
+	}
+	// The folder is handed over while it is not the account's yet: a new site
+	// holds only what the panel put there. Once it is, root never walks the
+	// tree again, because from then on a customer can fill it.
+	if owner, _ := run("", "stat", "-c", "%U", site); strings.TrimSpace(owner) == user {
 		return user, nil
 	}
-	if _, err := run("", "useradd", "--system", "--user-group", "--no-create-home", "--home-dir", site, "--shell", "/usr/sbin/nologin", user); err != nil {
-		return "", err
-	}
-	// Ownership is handed over once, while the folder holds only what the panel
-	// put there. Root never walks a tree again that a customer can fill.
 	acl := "u:" + a.PanelUser + ":rwX,u:" + a.WebUser + ":rX"
 	for _, c := range [][]string{
-		// -h / -P: never follow a symlink a customer placed in their site.
-		{"chown", "-hR", user + ":" + user, site},
+		// -h / -P: never follow a symlink.
 		{"chmod", "750", site},
 		{"setfacl", "-RP", "-m", acl, site},
 		{"setfacl", "-RP", "-d", "-m", acl + ",u:" + user + ":rwX", site},
+		// Last, because the owner is what marks the handover as done: a failure before this is retried.
+		{"chown", "-hR", user + ":" + user, site},
 	} {
 		if _, err := run("", c[0], c[1:]...); err != nil {
-			run("", "userdel", user) // so the next pass starts over instead of leaving a half set-up site
 			return "", err
 		}
 	}
@@ -776,8 +779,8 @@ func (a *Agent) backup(now time.Time) {
 				return
 			}
 		}
-		old, _ := filepath.Glob(filepath.Join(dir, "20*")) // named by date, so sorted oldest first
-		for i := 0; i < len(old)-a.BackupKeep; i++ {
+		old, _ := filepath.Glob(filepath.Join(dir, "20*"))   // named by date, so sorted oldest first
+		for i := 0; i < len(old)-max(a.BackupKeep, 1); i++ { // never prune down to nothing
 			os.Remove(old[i])
 		}
 	}

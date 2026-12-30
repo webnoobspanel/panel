@@ -590,4 +590,18 @@ fn sftp_passwords_are_shown_once_and_reach_the_agent_sealed() {
     let jobs = site.generated("sftp");
     assert!(jobs[1].1.contains(r#""action":"disable""#) && jobs[1].1.contains(r#""password":null"#));
     assert_eq!(site.count("SELECT sftp_enabled FROM domains"), 0);
+
+    // Suspending the account locks the SFTP login too, and it stays off afterwards.
+    alice.get(&format!("/domains/{id}"));
+    alice.post(&format!("/domains/{id}/sftp"), &[]);
+    site.user("root", "admin");
+    let mut root = site.login("root");
+    root.get("/users");
+    let alice_id = site.count("SELECT id FROM users WHERE username = 'alice'");
+    root.post(&format!("/users/{alice_id}/suspend"), &[]);
+    let jobs = site.generated("sftp");
+    assert_eq!(jobs.len(), 4);
+    assert!(jobs[3].1.contains(r#""action":"disable""#));
+    root.post(&format!("/users/{alice_id}/unsuspend"), &[]);
+    assert_eq!((site.count("SELECT sftp_enabled FROM domains"), site.generated("sftp").len()), (0, 4));
 }
