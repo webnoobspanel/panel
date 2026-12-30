@@ -1,0 +1,184 @@
+use super::domains::{domain_head, locked};
+use super::{get, post, Routes};
+use crate::html::{on, Html};
+use crate::http::{url_encode, Resp};
+use crate::services::domains::Domain;
+use crate::services::files;
+use crate::sys::{format_bytes, format_date};
+use crate::views::{csrf_field, post_button, Btn};
+use crate::html;
+use serde_json::json;
+
+fn join(dir: &str, name: &str) -> String {
+    if dir.is_empty() { name.to_string() } else { format!("{dir}/{name}") }
+}
+
+fn parent_of(rel: &str) -> &str {
+    rel.rsplit_once('/').map(|(parent, _)| parent).unwrap_or("")
+}
+
+fn list_url(domain_id: i64, dir: &str) -> String {
+    if dir.is_empty() { format!("/domains/{domain_id}/files") } else { format!("/domains/{domain_id}/files?path={}", url_encode(dir)) }
+}
+
+fn edit_url(domain_id: i64, rel: &str) -> String {
+    format!("/domains/{domain_id}/files/edit?path={}", url_encode(rel))
+}
+
+fn breadcrumbs(domain: &Domain, dir: &str) -> Html {
+    let parts: Vec<&str> = dir.split('/').filter(|p| !p.is_empty()).collect();
+    let crumbs: Vec<Html> = (0..parts.len()).map(|i| html!(r#"<span>/</span><a href="{}">{}</a>"#, list_url(domain.id, &parts[..=i].join("/")), parts[i])).collect();
+    html!(
+        r#"<nav class="crumbs mono" aria-label="Folder path">
+    <a href="{}">httpdocs</a>
+    {}
+  </nav>"#,
+        list_url(domain.id, ""),
+        crumbs
+    )
+}
+
+pub fn register(r: &mut Routes) {
+    get(r, "/domains/:id/files", |rq| {
+        let user = rq.user();
+        let (domain, dir, entries) = files::list(rq.cx, &rq.actor(), rq.id("id"), &rq.req.query("path").unwrap_or_default())?;
+        let locked = locked(&domain, user);
+        let base = format!("/domains/{}/files", domain.id);
+
+        let up = (!dir.is_empty()).then(|| html!(r#"<tr><td colspan="4"><a class="mono" href="{}">↰ ..</a></td></tr>"#, list_url(domain.id, parent_of(&dir))));
+        let rows: Vec<Html> = entries
+            .iter()
+            .map(|e| {
+                let rel = join(&dir, &e.name);
+                let link = match e.kind {
+                    "dir" => html!(r#"<a class="mono strong" href="{}">{}/</a>"#, list_url(domain.id, &rel), e.name),
+                    "file" => html!(r#"<a class="mono" href="{}">{}</a>"#, edit_url(domain.id, &rel), e.name),
+                    _ => html!(r#"<span class="mono muted" title="Symbolic links can't be opened from the panel">{} → link</span>"#, e.name),
+                };
+                let confirm = if e.kind == "dir" { format!("Delete the folder {rel} and everything in it?") } else { format!("Delete {rel}?") };
+                html!(
+                    r#"<tr>
+                <td>{}</td>
+                <td class="mono">{}</td>
+                <td class="mono nowrap">{}</td>
+                <td class="right">{}</td>
+              </tr>"#,
+                    link,
+                    if e.kind == "file" { format_bytes(e.size) } else { "—".into() },
+                    format_date(e.mtime),
+                    (!locked).then(|| post_button(rq, &format!("{base}/delete"), "Delete", Btn { cls: "danger", fields: &[("path", &rel)], confirm: &confirm }))
+                )
+            })
+            .collect();
+        let empty = on(entries.is_empty() && dir.is_empty(), r#"<tr><td colspan="4" class="empty">This folder is empty.</td></tr>"#);
+
+        let forms = (!locked).then(|| {
+            html!(
+                r#"<div class="split even">
+        <form method="post" action="{}/new" class="card form">
+          {}
+          <input type="hidden" name="dir" value="{}">
+          <h2>New file</h2>
+          <label>File name <input name="name" required maxlength="128" class="mono" placeholder="index.php" spellcheck="false"></label>
+          <div class="actions"><button class="button primary" type="submit">Create and edit</button></div>
+        </form>
+        <form method="post" action="{}/mkdir" class="card form">
+          {}
+          <input type="hidden" name="dir" value="{}">
+          <h2>New folder</h2>
+          <label>Folder name <input name="name" required maxlength="128" class="mono" placeholder="assets" spellcheck="false"></label>
+          <div class="actions"><button class="button secondary" type="submit">Create folder</button></div>
+        </form>
+      </div>"#,
+                base,
+                csrf_field(rq),
+                dir,
+                base,
+                csrf_field(rq),
+                dir
+            )
+        });
+
+        let body = html!(
+            r#"
+      {}
+      <section class="card">
+        <div class="card-head">{}</div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Name</th><th>Size</th><th>Modified</th><th><span class="sr-only">Actions</span></th></tr></thead>
+          <tbody>
+            {}
+            {}
+            {}
+          </tbody>
+        </table></div>
+      </section>
+
+      {}"#,
+            domain_head(&domain, "files", user),
+            breadcrumbs(&domain, &dir),
+            up,
+            rows,
+            empty,
+            forms
+        );
+        rq.page(&format!("Files · {}", domain.name), "domains", body)
+    });
+
+    get(r, "/domains/:id/files/edit", |rq| {
+        let user = rq.user();
+        let (domain, rel, contents) = files::read(rq.cx, &rq.actor(), rq.id("id"), &rq.req.query("path").unwrap_or_default())?;
+        let locked = locked(&domain, user);
+        // The newline after <textarea> is swallowed by the HTML parser, so a file
+        // that starts with a blank line keeps it.
+        let body = html!(
+            r#"
+      {}
+      <form method="post" action="/domains/{}/files/save" class="card form editor">
+        {}
+        <input type="hidden" name="path" value="{}">
+        <div class="card-head">{}</div>
+        <label class="sr-only" for="contents">File contents</label>
+        <textarea id="contents" name="contents" spellcheck="false" class="mono" wrap="off" {}>
+{}</textarea>
+        <div class="actions">
+          {}
+          <a class="button secondary" href="{}">Back to folder</a>
+        </div>
+      </form>"#,
+            domain_head(&domain, "files", user),
+            domain.id,
+            csrf_field(rq),
+            rel,
+            breadcrumbs(&domain, &rel),
+            on(locked, "readonly"),
+            contents,
+            on(!locked, r#"<button class="button primary" type="submit">Save file</button>"#),
+            list_url(domain.id, parent_of(&rel))
+        );
+        rq.page(&format!("{rel} · {}", domain.name), "domains", body)
+    });
+
+    post(r, "/domains/:id/files/save", |rq| {
+        let (domain, rel) = files::write(rq.cx, &rq.actor(), rq.id("id"), &rq.f("path"), Some(&json!(rq.f("contents"))), false)?;
+        rq.set_flash("ok", &format!("Saved {rel}."))?;
+        Ok(Resp::redirect(&edit_url(domain.id, &rel)))
+    });
+
+    post(r, "/domains/:id/files/new", |rq| {
+        let (domain, rel) = files::create_file(rq.cx, &rq.actor(), rq.id("id"), &rq.f("dir"), &rq.f("name"))?;
+        Ok(Resp::redirect(&edit_url(domain.id, &rel)))
+    });
+
+    post(r, "/domains/:id/files/mkdir", |rq| {
+        let (domain, rel) = files::make_dir(rq.cx, &rq.actor(), rq.id("id"), &rq.f("dir"), &rq.f("name"))?;
+        rq.set_flash("ok", &format!("Created {rel}/."))?;
+        Ok(Resp::redirect(&list_url(domain.id, parent_of(&rel))))
+    });
+
+    post(r, "/domains/:id/files/delete", |rq| {
+        let (domain, rel) = files::remove(rq.cx, &rq.actor(), rq.id("id"), &rq.f("path"))?;
+        rq.set_flash("ok", &format!("Deleted {rel}."))?;
+        Ok(Resp::redirect(&list_url(domain.id, parent_of(&rel))))
+    });
+}

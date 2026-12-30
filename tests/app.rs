@@ -1,0 +1,456 @@
+// End-to-end: drives the real request pipeline and attacks it.
+mod common;
+
+use common::*;
+use std::fs;
+use webnoobs_panel::crypto as c;
+use webnoobs_panel::sys::now;
+
+#[test]
+fn anonymous_users_are_sent_to_the_login_page() {
+    let site = site();
+    let r = site.client().get("/domains");
+    assert_eq!((r.status, r.location()), (303, "/login"));
+    assert_eq!(site.client().post("/domains", &[("name", "x.com")]).status, 403, "no session, no CSRF token");
+}
+
+#[test]
+fn every_response_carries_the_security_headers() {
+    let site = site();
+    for url in ["/login", "/static/app.css", "/api/v1/me", "/nope"] {
+        let r = site.client().get(url);
+        let csp = r.header("content-security-policy").unwrap_or_else(|| panic!("{url}"));
+        assert!(csp.contains("default-src 'none'") && csp.contains("script-src 'self'") && csp.contains("frame-ancestors 'none'"));
+        assert_eq!(r.header("x-frame-options"), Some("DENY"));
+        assert_eq!(r.header("x-content-type-options"), Some("nosniff"));
+    }
+    let r = site.client().get("/login");
+    assert_eq!(r.header("cache-control"), Some("no-store"));
+    assert!(!r.text.contains("<script>"), "no inline scripts");
+    assert!(r.header("strict-transport-security").is_none(), "no HSTS over plain HTTP");
+}
+
+#[test]
+fn cross_site_and_header_less_posts_are_rejected_before_anything_runs() {
+    let site = site();
+    site.user("root", "admin");
+    let form: &[(&str, &str)] = &[("username", "root"), ("password", "root long password!")];
+    let mut c1 = site.client();
+    assert_eq!(c1.send("POST", "/login", Some(form), Some("https://evil.example"), &[]).status, 403);
+    assert_eq!(c1.send("POST", "/login", Some(form), None, &[]).status, 403);
+    assert_eq!(c1.send("POST", "/login", Some(form), Some(BASE), &[("sec-fetch-site", "cross-site")]).status, 403);
+    assert_eq!(c1.send("POST", "/login", Some(form), None, &[("sec-fetch-site", "same-origin")]).status, 303);
+    assert_eq!(site.count("SELECT COUNT(*) FROM audit_log WHERE action = 'login.success'"), 1);
+}
+
+#[test]
+fn login_generic_errors_hardened_cookie_session_rotation() {
+    let site = site();
+    site.user("root", "admin");
+    let mut c1 = site.client();
+    let bad = c1.post("/login", &[("username", "root"), ("password", "wrong wrong wrong")]);
+    let ghost = c1.post("/login", &[("username", "nobody"), ("password", "wrong wrong wrong")]);
+    assert_eq!((bad.status, ghost.status), (401, 401));
+    let msg = |t: &str| between(t, r#"role="alert">"#, "<").unwrap().to_string();
+    assert_eq!(msg(&bad.text), msg(&ghost.text), "unknown user and wrong password look identical");
+
+    let ok = c1.post("/login", &[("username", "root"), ("password", "root long password!")]);
+    assert_eq!(ok.status, 303);
+    let set = ok.header("set-cookie").unwrap();
+    assert!(set.contains("HttpOnly") && set.contains("SameSite=Strict") && set.contains("Path=/"));
+    assert!(!site.text("SELECT id_hash FROM sessions").contains(c1.cookie.split('=').nth(1).unwrap()), "only a hash of the session id is stored");
+    let first = c1.cookie.clone();
+    // Logging in again issues a brand-new id; the old one is dead.
+    c1.post("/login", &[("username", "root"), ("password", "root long password!")]);
+    assert_ne!(c1.cookie, first);
+    let mut stale = site.client();
+    stale.cookie = first;
+    assert_eq!(stale.get("/").status, 303);
+}
+
+#[test]
+fn behind_a_tls_proxy_the_cookie_is_host_prefixed_and_secure() {
+    let site = site_with(|cfg| {
+        cfg.trust_proxy = true;
+        cfg.origin = "https://panel.example.com".into();
+    });
+    site.user("root", "admin");
+    let form: &[(&str, &str)] = &[("username", "root"), ("password", "root long password!")];
+    let proxy: &[(&str, &str)] = &[("host", "panel.example.com"), ("x-forwarded-proto", "https"), ("x-forwarded-for", "198.51.100.7, 203.0.113.9")];
+    let mut c1 = site.client();
+    let r = c1.send("POST", "/login", Some(form), Some("https://panel.example.com"), proxy);
+    assert_eq!(r.status, 303);
+    let set = r.header("set-cookie").unwrap();
+    assert!(set.starts_with("__Host-wn_session=") && set.contains("; Secure"));
+    assert!(r.header("strict-transport-security").is_some());
+    assert_eq!(site.text("SELECT ip FROM sessions"), "203.0.113.9", "the address our own proxy appended, not a client-supplied one");
+    // The loopback name is no longer accepted once an origin is configured.
+    assert_eq!(site.client().get("/login").status, 421);
+}
+
+#[test]
+fn state_changing_requests_need_the_session_csrf_token() {
+    let site = site();
+    site.user("root", "admin");
+    let mut c1 = site.login("root");
+    let r = c1.send("POST", "/domains", Some(&[("name", "csrf-test.com"), ("php_version", "8.4")]), Some(BASE), &[]);
+    assert_eq!(r.status, 403);
+    let forged = "x".repeat(43);
+    let r2 = c1.send("POST", "/domains", Some(&[("_csrf", &forged), ("name", "csrf-test.com"), ("php_version", "8.4")]), Some(BASE), &[]);
+    assert_eq!(r2.status, 403);
+    assert_eq!(site.count("SELECT COUNT(*) FROM domains"), 0);
+    assert_eq!(c1.post("/domains", &[("name", "csrf-test.com"), ("php_version", "8.4")]).status, 303);
+    assert_eq!(site.count("SELECT COUNT(*) FROM domains"), 1);
+    // State changes are POST only.
+    assert_eq!(c1.get("/domains/1/delete").status, 405);
+    assert_eq!(c1.get("/logout").status, 405);
+}
+
+#[test]
+fn only_urlencoded_bodies_are_accepted_and_they_are_size_capped() {
+    let site = site();
+    site.user("root", "admin");
+    let mut c1 = site.login("root");
+    let mut json = request("POST", "/domains");
+    json.headers.insert("cookie".into(), c1.cookie.clone());
+    json.headers.insert("origin".into(), BASE.into());
+    json.headers.insert("content-type".into(), "application/json".into());
+    json.body = format!(r#"{{"_csrf":"{}","name":"json.com"}}"#, c1.csrf).into_bytes();
+    assert_eq!(site.app.handle(json).status, 303);
+
+    // The listener marks an oversized body instead of buffering it.
+    let mut huge = request("POST", "/domains");
+    huge.headers.insert("cookie".into(), c1.cookie.clone());
+    huge.headers.insert("origin".into(), BASE.into());
+    huge.headers.insert("content-type".into(), "application/x-www-form-urlencoded".into());
+    huge.too_large = true;
+    assert_eq!(site.app.handle(huge).status, 303);
+    assert!(c1.get("/domains").text.contains("Request is too large."));
+    assert_eq!(site.count("SELECT COUNT(*) FROM domains"), 0);
+}
+
+#[test]
+fn customers_manage_their_own_domains_and_output_is_escaped() {
+    let site = site();
+    site.user("alice", "customer");
+    let mut alice = site.login("alice");
+    let xss = alice.post("/domains", &[("name", "<img src=x onerror=alert(1)>.com"), ("php_version", "8.4")]);
+    assert_eq!(xss.status, 303);
+    let after = alice.get(xss.location());
+    assert!(after.text.contains("role=\"alert\""), "the validation message is shown");
+    assert!(!after.text.contains("<img src=x"));
+
+    let r = alice.post("/domains", &[("name", "alice-shop.com"), ("php_version", "8.3")]);
+    assert_eq!(r.status, 303);
+    let id = r.location().rsplit('/').next().unwrap().to_string();
+    let conf = fs::read_to_string(site.dir.join("generated/nginx/alice-shop.com.conf")).unwrap();
+    assert!(conf.contains("server_name alice-shop.com www.alice-shop.com;") && conf.contains("php8.3-fpm-alice-shop.com.sock"));
+    assert!(site.dir.join("vhosts/alice-shop.com/httpdocs/index.html").exists());
+    assert_eq!(alice.get(&format!("/domains/{id}/dns")).status, 404, "the panel does not manage DNS");
+
+    for url in ["/", "/domains", &format!("/domains/{id}"), &format!("/domains/{id}/mail"), &format!("/domains/{id}/files"), "/databases", "/activity", "/account", "/api-reference"] {
+        let page = alice.get(url);
+        assert_eq!(page.status, 200, "{url}");
+        assert!(page.text.contains("</html>"), "{url}");
+    }
+
+    // HTTPS settings reach the generated config.
+    alice.get(&format!("/domains/{id}"));
+    alice.post(&format!("/domains/{id}/settings"), &[("php_version", "8.2"), ("ssl_enabled", "on"), ("force_https", "on")]);
+    let conf = fs::read_to_string(site.dir.join("generated/nginx/alice-shop.com.conf")).unwrap();
+    assert!(conf.contains("listen 443 ssl;") && conf.contains("return 301 https://") && conf.contains("php8.2-fpm"));
+
+    // Customers cannot suspend, and cannot pick another owner.
+    assert_eq!(alice.post(&format!("/domains/{id}/status"), &[("status", "suspended")]).status, 303);
+    assert_eq!(site.text("SELECT status FROM domains WHERE name = 'alice-shop.com'"), "active");
+
+    // Deleting removes the config and leaves a marker for the agent to archive the files.
+    alice.post(&format!("/domains/{id}/delete"), &[]);
+    assert!(!site.dir.join("generated/nginx/alice-shop.com.conf").exists());
+    assert!(site.dir.join("generated/removed/alice-shop.com.json").exists());
+    assert!(site.dir.join("vhosts/alice-shop.com/httpdocs/index.html").exists(), "the panel itself never deletes web content");
+}
+
+/// A site where alice owns alice-shop.com; returns the domain id.
+fn with_alice_domain(site: &Site) -> i64 {
+    site.user("alice", "customer");
+    site.user("mallory", "customer");
+    let mut alice = site.login("alice");
+    let r = alice.post("/domains", &[("name", "alice-shop.com"), ("php_version", "8.3")]);
+    r.location().rsplit('/').next().unwrap().parse().unwrap()
+}
+
+#[test]
+fn idor_another_customer_cannot_see_or_touch_alices_things() {
+    let site = site();
+    let id = with_alice_domain(&site);
+    let mut mallory = site.login("mallory");
+    for url in [format!("/domains/{id}"), format!("/domains/{id}/mail"), format!("/domains/{id}/files"), format!("/domains/{id}/files/edit?path=index.html"), "/users".to_string()] {
+        assert_eq!(mallory.get(&url).status, 404, "{url}");
+    }
+    mallory.post(&format!("/domains/{id}/delete"), &[]);
+    mallory.post(&format!("/domains/{id}/mail"), &[("local_part", "pwn"), ("password", "mallory owns this now"), ("quota_mb", "100")]);
+    mallory.post(&format!("/domains/{id}/files/save"), &[("path", "index.html"), ("contents", "defaced")]);
+    mallory.post(&format!("/domains/{id}/settings"), &[("php_version", "8.1")]);
+    mallory.post("/users", &[("username", "evil"), ("email", "e@evil.com"), ("role", "admin")]);
+    assert_eq!(site.count("SELECT COUNT(*) FROM domains WHERE name = 'alice-shop.com' AND php_version = '8.3'"), 1, "domain survived unchanged");
+    assert_eq!(site.count("SELECT COUNT(*) FROM mailboxes WHERE local_part = 'pwn'"), 0);
+    assert_eq!(site.count("SELECT COUNT(*) FROM users WHERE username = 'evil'"), 0);
+    assert!(!fs::read_to_string(site.dir.join("vhosts/alice-shop.com/httpdocs/index.html")).unwrap().contains("defaced"));
+    assert!(site.generated("mail").is_empty(), "nothing was handed to the agent");
+
+    // Also: mallory can't attach her database to alice's domain.
+    mallory.post("/databases", &[("name", "steal"), ("domain_id", &id.to_string())]);
+    assert_eq!(site.count("SELECT COUNT(*) FROM databases"), 0);
+}
+
+#[test]
+fn file_manager_traversal_is_refused_normal_edits_work() {
+    let site = site();
+    let id = with_alice_domain(&site);
+    let mut alice = site.login("alice");
+    for p in ["../../secret.key", "..", "../alice-shop.com/httpdocs/index.html", "....//....//secret.key", "a/../../x"] {
+        let r = alice.get(&format!("/domains/{id}/files/edit?path={}", webnoobs_panel::http::url_encode(p)));
+        assert_eq!(r.status, 400, "{p}");
+    }
+    fs::write(site.dir.join("canary.txt"), "untouched").unwrap();
+    let r = alice.post(&format!("/domains/{id}/files/save"), &[("path", "../../../canary.txt"), ("contents", "x")]);
+    assert_eq!(r.status, 303);
+    assert_eq!(fs::read_to_string(site.dir.join("canary.txt")).unwrap(), "untouched");
+
+    alice.post(&format!("/domains/{id}/files/new"), &[("dir", ""), ("name", "hello.php")]);
+    alice.post(&format!("/domains/{id}/files/save"), &[("path", "hello.php"), ("contents", "<?php echo \"</textarea><script>alert(1)</script>\";\r\n")]);
+    let edit = alice.get(&format!("/domains/{id}/files/edit?path=hello.php"));
+    assert_eq!(edit.status, 200);
+    assert!(edit.text.contains("&lt;/textarea&gt;&lt;script&gt;"));
+    assert_eq!(fs::read_to_string(site.dir.join("vhosts/alice-shop.com/httpdocs/hello.php")).unwrap(), "<?php echo \"</textarea><script>alert(1)</script>\";\n");
+
+    alice.post(&format!("/domains/{id}/files/mkdir"), &[("dir", ""), ("name", "assets")]);
+    alice.post(&format!("/domains/{id}/files/new"), &[("dir", "assets"), ("name", "site.css")]);
+    let listing = alice.get(&format!("/domains/{id}/files?path=assets"));
+    assert!(listing.text.contains("site.css"));
+    alice.post(&format!("/domains/{id}/files/delete"), &[("path", "assets")]);
+    assert!(!site.dir.join("vhosts/alice-shop.com/httpdocs/assets").exists());
+    alice.post(&format!("/domains/{id}/files/delete"), &[("path", "")]);
+    assert!(site.dir.join("vhosts/alice-shop.com/httpdocs").exists(), "the web root itself cannot be deleted");
+}
+
+#[test]
+fn static_files_are_served_from_an_allow_list_only() {
+    let site = site();
+    let mut c1 = site.client();
+    let css = c1.get("/static/app.css");
+    assert_eq!(css.status, 200);
+    assert_eq!(css.header("content-type"), Some("text/css; charset=utf-8"));
+    assert!(c1.get("/static/fonts/plex-mono-400.woff2").header("cache-control").unwrap().contains("immutable"));
+    for p in ["/static/../Cargo.toml", "/static/%2e%2e/Cargo.toml", "/static/..%2fsrc%2fconfig.rs", "/static/fonts/../../src/db.rs", "/data/secret.key", "/static/", "/static/app.css/"] {
+        assert!([303, 404].contains(&c1.get(p).status), "{p}");
+    }
+    assert_eq!(c1.send("POST", "/static/app.css", None, Some(BASE), &[]).status, 404);
+}
+
+#[test]
+fn account_lockout_after_repeated_failures() {
+    let site = site();
+    site.user("mallory", "customer");
+    let mut c1 = site.client();
+    for _ in 0..5 {
+        c1.post("/login", &[("username", "mallory"), ("password", "not it at all")]);
+    }
+    let r = c1.post("/login", &[("username", "mallory"), ("password", "mallory long password!")]);
+    assert_eq!(r.status, 401, "correct password is refused while locked");
+    assert_eq!(site.count("SELECT COUNT(*) FROM audit_log WHERE action = 'login.lockout'"), 1);
+    site.exec("UPDATE users SET locked_until = 0 WHERE username = 'mallory'");
+    assert_eq!(c1.post("/login", &[("username", "mallory"), ("password", "mallory long password!")]).status, 303);
+}
+
+#[test]
+fn two_factor_enrolment_login_challenge_replay_protection_recovery_codes() {
+    let site = site();
+    site.user("alice", "customer");
+    let mut alice = site.login("alice");
+    alice.get("/account");
+    alice.post("/account/2fa/start", &[]);
+    let page = alice.get("/account");
+    let secret = between(&page.text, r#"id="totp-secret">"#, "<").unwrap().replace(' ', "");
+    let code = || c::hotp(&c::base32_decode(&secret).unwrap(), c::totp_counter(now()) as u64);
+    assert_eq!(alice.post("/account/2fa/confirm", &[("code", "000000")]).status, 303, "a wrong code does not enable it");
+    alice.get("/account");
+    let confirm = alice.post("/account/2fa/confirm", &[("code", &code())]);
+    assert_eq!(confirm.status, 200);
+    let recovery: Vec<String> = confirm.text.split("<li>").skip(1).map(|s| s[..11].to_string()).collect();
+    assert_eq!(recovery.len(), 8);
+    assert!(!site.text("SELECT totp_secret FROM users").contains(&secret), "TOTP secret is encrypted at rest");
+    assert!(!site.text("SELECT recovery_codes FROM users").contains(&recovery[0]), "recovery codes are hashed");
+
+    // Password alone now only gets you to the second step.
+    let mut c2 = site.client();
+    let step1 = c2.post("/login", &[("username", "alice"), ("password", "alice long password!")]);
+    assert_eq!(step1.location(), "/login/2fa");
+    assert_eq!(c2.get("/domains").location(), "/login/2fa");
+    c2.get("/login/2fa");
+    let reused = c2.post("/login/2fa", &[("code", &code())]);
+    assert_eq!(reused.status, 401, "the code used during enrolment cannot be replayed");
+    let via_recovery = c2.post("/login/2fa", &[("code", &recovery[0])]);
+    assert_eq!(via_recovery.status, 303);
+    assert_eq!(c2.get("/domains").status, 200);
+
+    let mut c3 = site.client();
+    c3.post("/login", &[("username", "alice"), ("password", "alice long password!")]);
+    c3.get("/login/2fa");
+    assert_eq!(c3.post("/login/2fa", &[("code", &recovery[0])]).status, 401, "recovery codes are single-use");
+    // Too many wrong codes end the half-authenticated session.
+    let statuses: Vec<u16> = (0..6).map(|_| c3.post("/login/2fa", &[("code", "123456")]).status).collect();
+    assert!(statuses.contains(&429), "{statuses:?}");
+    assert_eq!(c3.get("/login/2fa").location(), "/login");
+}
+
+#[test]
+fn admin_created_users_must_change_their_temporary_password() {
+    let site = site();
+    site.user("root", "admin");
+    let mut admin = site.login("root");
+    admin.get("/users");
+    let created = admin.post("/users", &[("username", "bob"), ("email", "bob@example.com"), ("role", "customer"), ("max_domains", "1")]);
+    let temp = between(&created.text, r#"id="tmp-secret">"#, "<").unwrap().to_string();
+    assert_eq!(temp.len(), 20);
+
+    let mut bob = site.client();
+    bob.post("/login", &[("username", "bob"), ("password", &temp)]);
+    assert_eq!(bob.get("/domains").location(), "/account/password");
+    bob.get("/account/password");
+    let weak = bob.post("/account/password", &[("current", &temp), ("password", "bob123456789"), ("confirm", "bob123456789")]);
+    assert_eq!(weak.status, 303);
+    assert_eq!(site.count("SELECT must_change_password FROM users WHERE username = 'bob'"), 1, "password containing the username is refused");
+    bob.get("/account/password");
+    let changed = bob.post("/account/password", &[("current", &temp), ("password", "a much better phrase"), ("confirm", "a much better phrase")]);
+    assert_eq!(changed.location(), "/");
+    assert_eq!(site.count("SELECT must_change_password FROM users WHERE username = 'bob'"), 0);
+    assert_eq!(bob.get("/domains").status, 200);
+
+    // Plan limits are enforced server-side.
+    bob.post("/domains", &[("name", "bob-one.com"), ("php_version", "8.4")]);
+    bob.post("/domains", &[("name", "bob-two.com"), ("php_version", "8.4")]);
+    assert_eq!(site.count("SELECT COUNT(*) FROM domains"), 1);
+
+    // Suspending a user kills their live sessions and takes the site offline.
+    let bob_id = site.count("SELECT id FROM users WHERE username = 'bob'");
+    admin.get("/users");
+    admin.post(&format!("/users/{bob_id}/suspend"), &[]);
+    assert_eq!(bob.get("/domains").status, 303);
+    assert!(fs::read_to_string(site.dir.join("generated/nginx/bob-one.com.conf")).unwrap().contains("return 503;"));
+    assert_eq!(bob.post("/login", &[("username", "bob"), ("password", "a much better phrase")]).status, 401);
+
+    // Admins cannot lock themselves out through the user list.
+    let root_id = site.count("SELECT id FROM users WHERE username = 'root'");
+    admin.post(&format!("/users/{root_id}/delete"), &[]);
+    admin.post(&format!("/users/{root_id}/suspend"), &[]);
+    assert_eq!(site.count("SELECT COUNT(*) FROM users WHERE username = 'root' AND disabled = 0"), 1);
+
+    // Deleting a user removes their sites.
+    admin.get("/users");
+    admin.post(&format!("/users/{bob_id}/delete"), &[]);
+    assert_eq!(site.count("SELECT COUNT(*) FROM domains"), 0);
+    assert!(site.dir.join("generated/removed/bob-one.com.json").exists());
+}
+
+#[test]
+fn database_passwords_are_shown_once_and_never_stored_in_plain_text() {
+    let site = site();
+    site.user("root", "admin");
+    let mut root = site.login("root");
+    root.get("/databases");
+    let r = root.post("/databases", &[("name", "shop")]);
+    let pw = between(&r.text, r#"id="db-secret">"#, "<").unwrap().to_string();
+    assert_eq!(pw.len(), 24);
+    assert!(!root.get("/databases").text.contains(&pw));
+
+    let jobs = site.generated("databases");
+    let (name, job) = &jobs[0];
+    assert!(name.ends_with("-create-root_shop.json"));
+    assert!(!job.contains(&pw));
+    let job: serde_json::Value = serde_json::from_str(job).unwrap();
+    assert_eq!((job["action"].as_str(), job["name"].as_str(), job["user"].as_str()), (Some("create"), Some("root_shop"), Some("root_shop")));
+    assert_eq!(c::decrypt_secret(&site.app.key, job["password"].as_str().unwrap()).unwrap(), pw);
+
+    let id = site.count("SELECT id FROM databases");
+    root.post(&format!("/databases/{id}/delete"), &[]);
+    let jobs = site.generated("databases");
+    assert_eq!(jobs.len(), 2);
+    assert!(jobs[1].0.ends_with("-drop-root_shop.json") && jobs[1].1.contains(r#""password":null"#), "jobs sort in the order they were issued");
+}
+
+#[test]
+fn mailbox_passwords_reach_the_agent_sealed() {
+    let site = site();
+    let id = with_alice_domain(&site);
+    let mut alice = site.login("alice");
+    alice.get(&format!("/domains/{id}/mail"));
+    let r = alice.post(&format!("/domains/{id}/mail"), &[("local_part", "Hello"), ("password", "a good mailbox pass"), ("quota_mb", "500")]);
+    assert_eq!(r.status, 303);
+    assert!(alice.get(r.location()).text.contains("hello@alice-shop.com"));
+    assert!(site.text("SELECT password_hash FROM mailboxes").starts_with("scrypt$"));
+
+    let jobs = site.generated("mail");
+    assert!(!jobs[0].1.contains("a good mailbox pass"));
+    let job: serde_json::Value = serde_json::from_str(&jobs[0].1).unwrap();
+    assert_eq!((job["action"].as_str(), job["address"].as_str(), job["quota_mb"].as_i64()), (Some("set"), Some("hello@alice-shop.com"), Some(500)));
+    assert_eq!(c::decrypt_secret(&site.app.key, job["password"].as_str().unwrap()).unwrap(), "a good mailbox pass");
+
+    // Weak passwords and bad names never produce a job.
+    alice.post(&format!("/domains/{id}/mail"), &[("local_part", "x"), ("password", "short"), ("quota_mb", "500")]);
+    alice.post(&format!("/domains/{id}/mail"), &[("local_part", "a b"), ("password", "a good mailbox pass"), ("quota_mb", "500")]);
+    alice.post(&format!("/domains/{id}/mail"), &[("local_part", "hello"), ("password", "a good mailbox pass")]);
+    assert_eq!(site.generated("mail").len(), 1);
+
+    // Deleting the domain tells the agent to drop its mailboxes too.
+    alice.get(&format!("/domains/{id}"));
+    alice.post(&format!("/domains/{id}/delete"), &[]);
+    let jobs = site.generated("mail");
+    assert_eq!(jobs.len(), 2);
+    assert!(jobs[1].1.contains(r#""action":"delete""#) && jobs[1].1.contains("hello@alice-shop.com"));
+    assert_eq!(site.count("SELECT COUNT(*) FROM mailboxes"), 0);
+}
+
+#[test]
+fn per_ip_login_rate_limit_kicks_in() {
+    let site = site_with(|cfg| cfg.login_ip_limit = 20);
+    let mut c1 = site.client();
+    for i in 0..25 {
+        let r = c1.post("/login", &[("username", &format!("ghost{i}")), ("password", "whatever whatever")]);
+        assert_eq!(r.status, 401);
+    }
+    assert_eq!(site.count("SELECT COUNT(*) FROM audit_log WHERE action = 'login.rate_limited'"), 5);
+}
+
+#[test]
+fn requests_for_a_foreign_host_are_refused_dns_rebinding() {
+    let site = site();
+    for host in ["attacker.example", "127.0.0.1.attacker.example", "localhost.attacker.example:8443", "127.0.0.1:99999999", ""] {
+        let mut req = request("GET", "/login");
+        req.headers.insert("host".into(), host.into());
+        assert_eq!(site.app.handle(req).status, 421, "{host}");
+    }
+    for host in ["localhost", "localhost:8443", "[::1]:8443", "127.0.0.1"] {
+        let mut req = request("GET", "/login");
+        req.headers.insert("host".into(), host.into());
+        assert_eq!(site.app.handle(req).status, 200, "{host}");
+    }
+}
+
+#[test]
+fn sessions_can_be_listed_and_revoked() {
+    let site = site();
+    site.user("alice", "customer");
+    let mut laptop = site.login("alice");
+    let mut phone = site.login("alice");
+    let page = laptop.get("/account");
+    assert!(page.text.contains("this device") && page.text.contains("Sign out everywhere else"));
+    laptop.post("/account/sessions/revoke-others", &[]);
+    assert_eq!(phone.get("/").status, 303);
+    assert_eq!(laptop.get("/").status, 200);
+    let out = laptop.post("/logout", &[]);
+    assert_eq!(out.location(), "/login");
+    assert_eq!(laptop.get("/").status, 303);
+    assert_eq!(site.count("SELECT COUNT(*) FROM sessions"), 0);
+}

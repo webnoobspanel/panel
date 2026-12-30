@@ -1,0 +1,147 @@
+use super::{get, post, Routes};
+use crate::error::Res;
+use crate::html::{on, Html};
+use crate::http::Resp;
+use crate::services::databases::{self, prefix_for, Database};
+use crate::services::domains::domains_for;
+use crate::sys::format_date;
+use crate::validate::Input;
+use crate::views::{csrf_field, page_head, post_button, text, Btn, Head};
+use crate::{html, Rq};
+use serde_json::json;
+
+// Credentials are rendered straight from the POST response and never stored by the panel.
+fn credentials_page(rq: &Rq, title: &str, db: &Database, password: &str) -> Res<Resp> {
+    let body = html!(
+        r#"
+    {}
+    <section class="card secret-card">
+      <dl class="facts">
+        <dt>Host</dt><dd class="mono">localhost</dd>
+        <dt>Database</dt><dd class="mono">{}</dd>
+        <dt>User</dt><dd class="mono">{}</dd>
+        <dt>Password</dt><dd><code class="secret" id="db-secret">{}</code> <button class="button small secondary" type="button" data-copy="db-secret">Copy</button></dd>
+      </dl>
+      <div class="actions"><a class="button primary" href="/databases">I saved it</a></div>
+    </section>"#,
+        page_head(
+            title,
+            Head {
+                kicker: Some(html!(r#"<a href="/databases">Databases</a> / {}"#, db.name)),
+                intro: text("Copy the password now. It is not stored anywhere in the panel, so this is the only time you will see it."),
+                ..Head::default()
+            }
+        ),
+        db.name,
+        db.db_user,
+        password
+    );
+    rq.page(title, "databases", body)
+}
+
+pub fn register(r: &mut Routes) {
+    get(r, "/databases", |rq| {
+        let user = rq.user();
+        let rows = databases::list(rq.cx, &rq.actor(), None)?;
+        let own_domains: Vec<Html> = domains_for(rq.cx, user)?.iter().filter(|d| d.user_id == user.id).map(|d| html!(r#"<option value="{}">{}</option>"#, d.id, d.name)).collect();
+
+        let table = if rows.is_empty() {
+            html!(r#"<p class="empty">No databases yet.</p>"#)
+        } else {
+            let body: Vec<Html> = rows
+                .iter()
+                .map(|d| {
+                    html!(
+                        r#"<tr>
+              <td class="mono strong">{}</td>
+              <td class="mono">{}</td>
+              {}
+              <td class="mono">{}</td>
+              <td class="mono nowrap">{}</td>
+              <td class="right nowrap">
+                {}
+                {}
+              </td>
+            </tr>"#,
+                        d.name,
+                        d.db_user,
+                        user.is_admin.then(|| html!(r#"<td class="mono">{}</td>"#, d.owner)),
+                        d.domain.as_deref().unwrap_or("—"),
+                        format_date(d.created_at),
+                        post_button(
+                            rq,
+                            &format!("/databases/{}/password", d.id),
+                            "New password",
+                            Btn { confirm: &format!("Generate a new password for {}? Apps using the old one will stop connecting.", d.db_user), ..Btn::default() }
+                        ),
+                        post_button(
+                            rq,
+                            &format!("/databases/{}/delete", d.id),
+                            "Delete",
+                            Btn { cls: "danger", confirm: &format!("Drop {} and all of its data? This can't be undone.", d.name), ..Btn::default() }
+                        )
+                    )
+                })
+                .collect();
+            html!(
+                r#"<div class="table-wrap"><table>
+          <thead><tr><th>Database</th><th>User</th>{}<th>Domain</th><th>Created</th><th><span class="sr-only">Actions</span></th></tr></thead>
+          <tbody>
+            {}
+          </tbody>
+        </table></div>"#,
+                on(user.is_admin, "<th>Owner</th>"),
+                body
+            )
+        };
+
+        let body = html!(
+            r#"
+      {}
+      <section class="card">
+        {}
+      </section>
+
+      <form method="post" action="/databases" class="card form">
+        {}
+        <h2>New database</h2>
+        <div class="grid-fields">
+          <label class="span-2">Name
+            <span class="affix"><span class="mono">{}_</span><input name="name" required maxlength="16" class="mono" placeholder="shop" autocapitalize="none" spellcheck="false"></span>
+          </label>
+          <label class="span-2">Used by
+            <select name="domain_id"><option value="">No specific domain</option>{}</select>
+          </label>
+        </div>
+        <p class="hint">We generate a strong password for the database user and show it once.</p>
+        <div class="actions"><button class="button primary" type="submit">Create database</button></div>
+      </form>"#,
+            page_head("Databases", Head { intro: text("MySQL databases with one dedicated user each. Names are prefixed with your username so they never collide."), ..Head::default() }),
+            table,
+            csrf_field(rq),
+            prefix_for(&user.username),
+            own_domains
+        );
+        rq.page("Databases", "databases", body)
+    });
+
+    post(r, "/databases", |rq| {
+        // The web form always creates for yourself; admins create for others through the API.
+        let mut input = Input::new();
+        input.insert("name".into(), json!(rq.f("name")));
+        input.insert("domain_id".into(), json!(rq.f("domain_id")));
+        let (row, password) = databases::create(rq.cx, &rq.actor(), &input)?;
+        credentials_page(rq, "Database created", &row, &password)
+    });
+
+    post(r, "/databases/:id/password", |rq| {
+        let (row, password) = databases::reset_password(rq.cx, &rq.actor(), rq.id("id"))?;
+        credentials_page(rq, "New password", &row, &password)
+    });
+
+    post(r, "/databases/:id/delete", |rq| {
+        let row = databases::remove(rq.cx, &rq.actor(), rq.id("id"))?;
+        rq.set_flash("ok", &format!("{} will be dropped.", row.name))?;
+        Ok(Resp::redirect("/databases"))
+    });
+}

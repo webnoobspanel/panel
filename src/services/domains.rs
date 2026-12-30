@@ -1,0 +1,176 @@
+use super::{audit, Actor};
+use crate::config::{DEFAULT_PHP, PHP_VERSIONS};
+use crate::db;
+use crate::error::{http, invalid, Res};
+use crate::provision::{create_docroot, docroot, remove_domain_config, sync_domain, write_mail_job};
+use crate::session::User;
+use crate::sys::{iso, now};
+use crate::validate::{self as v, Input};
+use crate::Cx;
+use rusqlite::{params, Row};
+use serde_json::{json, Value};
+
+pub struct Domain {
+    pub id: i64,
+    pub user_id: i64,
+    pub name: String,
+    pub php_version: String,
+    pub ssl_enabled: bool,
+    pub force_https: bool,
+    pub status: String,
+    pub created_at: i64,
+    pub owner: String,
+    pub mailbox_count: Option<i64>,
+}
+
+impl Domain {
+    pub fn suspended(&self) -> bool {
+        self.status == "suspended"
+    }
+}
+
+fn map(r: &Row) -> rusqlite::Result<Domain> {
+    Ok(Domain {
+        id: r.get("id")?,
+        user_id: r.get("user_id")?,
+        name: r.get("name")?,
+        php_version: r.get("php_version")?,
+        ssl_enabled: r.get("ssl_enabled")?,
+        force_https: r.get("force_https")?,
+        status: r.get("status")?,
+        created_at: r.get("created_at")?,
+        owner: r.get("owner")?,
+        mailbox_count: r.get("mailbox_count").ok(),
+    })
+}
+
+// Object-level authorization. Customers only ever see their own rows; anything
+// else is a 404 so ids can't be used to probe what exists.
+
+pub fn domain_for(cx: Cx, user: &User, id: i64) -> Res<Domain> {
+    match db::one(cx.db, "SELECT d.*, u.username AS owner FROM domains d JOIN users u ON u.id = d.user_id WHERE d.id = ?", [id], map)? {
+        Some(d) if user.is_admin || d.user_id == user.id => Ok(d),
+        _ => http(404, "Not found."),
+    }
+}
+
+pub fn writable_domain_for(cx: Cx, user: &User, id: i64) -> Res<Domain> {
+    let domain = domain_for(cx, user, id)?;
+    if domain.suspended() && !user.is_admin {
+        return http(403, "This domain is suspended. Contact your administrator.");
+    }
+    Ok(domain)
+}
+
+pub fn domains_for(cx: Cx, user: &User) -> Res<Vec<Domain>> {
+    const SQL: &str = "SELECT d.*, u.username AS owner, (SELECT COUNT(*) FROM mailboxes m WHERE m.domain_id = d.id) AS mailbox_count
+                       FROM domains d JOIN users u ON u.id = d.user_id";
+    if user.is_admin {
+        db::all(cx.db, &format!("{SQL} ORDER BY d.name"), [], map)
+    } else {
+        db::all(cx.db, &format!("{SQL} WHERE d.user_id = ? ORDER BY d.name"), [user.id], map)
+    }
+}
+
+pub fn serialize(cx: Cx, d: &Domain) -> Res<Value> {
+    let mut out = json!({
+        "id": d.id,
+        "name": d.name,
+        "owner_id": d.user_id,
+        "owner": d.owner,
+        "php_version": d.php_version,
+        "ssl_enabled": d.ssl_enabled,
+        "force_https": d.force_https,
+        "status": d.status,
+        "docroot": docroot(&cx.app.cfg, &d.name)?.display().to_string(),
+        "server_ip": cx.app.cfg.server_ip,
+        "created_at": iso(d.created_at),
+    });
+    if let Some(n) = d.mailbox_count {
+        out["mailbox_count"] = json!(n);
+    }
+    Ok(out)
+}
+
+pub fn list(cx: Cx, actor: &Actor, owner_id: Option<i64>) -> Res<Vec<Domain>> {
+    let mut rows = domains_for(cx, &actor.user)?;
+    if let Some(owner) = owner_id {
+        rows.retain(|d| d.user_id == owner);
+    }
+    Ok(rows)
+}
+
+pub fn get(cx: Cx, actor: &Actor, id: i64) -> Res<Domain> {
+    domain_for(cx, &actor.user, id)
+}
+
+pub fn create(cx: Cx, actor: &Actor, input: &Input) -> Res<Domain> {
+    let user = &actor.user;
+    let name = v::domain_name(&v::s(input.get("name")))?;
+    let php = if v::has(input, "php_version") { v::one_of(&v::s(input.get("php_version")), &PHP_VERSIONS, "PHP version")? } else { DEFAULT_PHP.to_string() };
+    let mut owner_id = user.id;
+    if v::filled(input, "owner_id") {
+        if !user.is_admin {
+            return http(403, "Only admins can create domains for someone else.");
+        }
+        owner_id = v::int(&v::s(input.get("owner_id")), 1, 1_000_000_000_000, "owner")?;
+    }
+
+    let owner = db::one(cx.db, "SELECT max_domains, role FROM users WHERE id = ?", [owner_id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+    let Some((max_domains, role)) = owner else { return invalid("Pick an existing owner.") };
+    let count = db::count(cx.db, "SELECT COUNT(*) FROM domains WHERE user_id = ?", [owner_id])?;
+    if role != "admin" && count >= max_domains {
+        return invalid(format!("This plan allows {max_domains} domains."));
+    }
+    if db::exists(cx.db, "SELECT 1 FROM domains WHERE name = ?", [&name])? {
+        return http(409, "That domain is already on this server.");
+    }
+    db::exec(cx.db, "INSERT INTO domains (user_id, name, php_version, created_at) VALUES (?, ?, ?, ?)", params![owner_id, name, php, now()])?;
+    let id = cx.db.last_insert_rowid();
+
+    create_docroot(&cx.app.cfg, &name)?;
+    sync_domain(cx, id)?;
+    audit(cx, actor, "domain.create", Some(&name))?;
+    domain_for(cx, user, id)
+}
+
+/// Partial update: only the fields present in `input` change.
+pub fn update(cx: Cx, actor: &Actor, id: i64, input: &Input) -> Res<Domain> {
+    let domain = writable_domain_for(cx, &actor.user, id)?;
+    let php = if v::has(input, "php_version") { v::one_of(&v::s(input.get("php_version")), &PHP_VERSIONS, "PHP version")? } else { domain.php_version.clone() };
+    let ssl = if v::has(input, "ssl_enabled") { v::boolean(input.get("ssl_enabled"), "ssl_enabled")? } else { domain.ssl_enabled };
+    let force = ssl && if v::has(input, "force_https") { v::boolean(input.get("force_https"), "force_https")? } else { domain.force_https };
+    db::exec(cx.db, "UPDATE domains SET php_version = ?, ssl_enabled = ?, force_https = ? WHERE id = ?", params![php, ssl, force, domain.id])?;
+    sync_domain(cx, domain.id)?;
+    audit(cx, actor, "domain.settings", Some(&format!("{} php={php} ssl={} force_https={}", domain.name, ssl as u8, force as u8)))?;
+    domain_for(cx, &actor.user, id)
+}
+
+pub fn set_status(cx: Cx, actor: &Actor, id: i64, status: &str) -> Res<Domain> {
+    if !actor.user.is_admin {
+        return http(404, "Not found.");
+    }
+    let domain = domain_for(cx, &actor.user, id)?;
+    let status = v::one_of(status, &["active", "suspended"], "status")?;
+    db::exec(cx.db, "UPDATE domains SET status = ? WHERE id = ?", params![status, domain.id])?;
+    sync_domain(cx, domain.id)?;
+    audit(cx, actor, if status == "active" { "domain.unsuspend" } else { "domain.suspend" }, Some(&domain.name))?;
+    domain_for(cx, &actor.user, id)
+}
+
+/// Tells the agent to drop every mailbox of a domain. Called before the rows cascade away.
+pub fn drop_mailboxes(cx: Cx, domain_id: i64, domain_name: &str) -> Res<()> {
+    for local in db::all(cx.db, "SELECT local_part FROM mailboxes WHERE domain_id = ?", [domain_id], |r| r.get::<_, String>(0))? {
+        write_mail_job(cx, "delete", &local, domain_name, None, None)?;
+    }
+    Ok(())
+}
+
+pub fn remove(cx: Cx, actor: &Actor, id: i64) -> Res<Domain> {
+    let domain = writable_domain_for(cx, &actor.user, id)?;
+    drop_mailboxes(cx, domain.id, &domain.name)?;
+    db::exec(cx.db, "DELETE FROM domains WHERE id = ?", [domain.id])?;
+    remove_domain_config(cx, &domain.name)?;
+    audit(cx, actor, "domain.delete", Some(&domain.name))?;
+    Ok(domain)
+}

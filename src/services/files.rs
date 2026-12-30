@@ -1,0 +1,72 @@
+use super::domains::{domain_for, writable_domain_for, Domain};
+use super::{audit, Actor};
+use crate::error::{http, invalid, Res};
+use crate::files::{self, Entry};
+use crate::provision::docroot;
+use crate::validate as v;
+use crate::Cx;
+use serde_json::Value;
+
+/// Paths are always relative to the domain's httpdocs and normalised to "a/b/c".
+pub fn clean(rel: &str) -> Res<String> {
+    Ok(files::segments(rel)?.join("/"))
+}
+
+fn join(dir: &str, name: &str) -> String {
+    if dir.is_empty() { name.to_string() } else { format!("{dir}/{name}") }
+}
+
+pub fn list(cx: Cx, actor: &Actor, domain_id: i64, dir: &str) -> Res<(Domain, String, Vec<Entry>)> {
+    let domain = domain_for(cx, &actor.user, domain_id)?;
+    let rel = clean(dir)?;
+    let root = docroot(&cx.app.cfg, &domain.name)?;
+    files::ensure_root(&root)?;
+    let entries = files::list_dir(&root, &rel)?;
+    Ok((domain, rel, entries))
+}
+
+pub fn read(cx: Cx, actor: &Actor, domain_id: i64, path: &str) -> Res<(Domain, String, String)> {
+    let domain = domain_for(cx, &actor.user, domain_id)?;
+    let rel = clean(path)?;
+    if rel.is_empty() {
+        return http(400, "Pick a file.");
+    }
+    let contents = files::read_text(&docroot(&cx.app.cfg, &domain.name)?, &rel)?;
+    Ok((domain, rel, contents))
+}
+
+pub fn write(cx: Cx, actor: &Actor, domain_id: i64, path: &str, contents: Option<&Value>, create: bool) -> Res<(Domain, String)> {
+    let domain = writable_domain_for(cx, &actor.user, domain_id)?;
+    let rel = clean(path)?;
+    if rel.is_empty() {
+        return http(400, "Pick a file.");
+    }
+    let Some(Value::String(contents)) = contents else { return invalid("contents must be a string.") };
+    files::write_text(&docroot(&cx.app.cfg, &domain.name)?, &rel, &contents.replace("\r\n", "\n"), create)?;
+    audit(cx, actor, if create { "file.create" } else { "file.save" }, Some(&format!("{}/{rel}", domain.name)))?;
+    Ok((domain, rel))
+}
+
+pub fn create_file(cx: Cx, actor: &Actor, domain_id: i64, dir: &str, name: &str) -> Res<(Domain, String)> {
+    let path = join(&clean(dir)?, &v::file_name(name)?);
+    write(cx, actor, domain_id, &path, Some(&Value::String(String::new())), true)
+}
+
+pub fn make_dir(cx: Cx, actor: &Actor, domain_id: i64, dir: &str, name: &str) -> Res<(Domain, String)> {
+    let domain = writable_domain_for(cx, &actor.user, domain_id)?;
+    let rel = join(&clean(dir)?, &v::file_name(name)?);
+    files::make_dir(&docroot(&cx.app.cfg, &domain.name)?, &rel)?;
+    audit(cx, actor, "file.mkdir", Some(&format!("{}/{rel}", domain.name)))?;
+    Ok((domain, rel))
+}
+
+pub fn remove(cx: Cx, actor: &Actor, domain_id: i64, path: &str) -> Res<(Domain, String)> {
+    let domain = writable_domain_for(cx, &actor.user, domain_id)?;
+    let rel = clean(path)?;
+    if rel.is_empty() {
+        return http(400, "The web root itself cannot be deleted.");
+    }
+    files::remove(&docroot(&cx.app.cfg, &domain.name)?, &rel)?;
+    audit(cx, actor, "file.delete", Some(&format!("{}/{rel}", domain.name)))?;
+    Ok((domain, rel))
+}
