@@ -22,6 +22,8 @@ fn tour(site: &Site, lang: &str) -> Vec<Reply> {
     c.post("/domains", &[("name", "not a domain"), ("php_version", "8.4")]);
     pages.push(c.get("/domains"));
     c.post("/domains/1/mail", &[("local_part", "hello"), ("password", "a good mailbox pass"), ("quota_mb", "500")]);
+    std::fs::create_dir_all(site.dir.join("status")).unwrap();
+    std::fs::write(site.dir.join("status/example.com.json"), "{}").unwrap();
     c.post("/domains/1/files/mkdir", &[("dir", ""), ("name", "assets")]);
     c.post("/domains/1/cron", &[("schedule", "*/5 * * * *"), ("command", "php cron.php")]);
     c.post("/domains/1/cron", &[("schedule", "nope"), ("command", "php cron.php")]);

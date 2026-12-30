@@ -23,6 +23,8 @@ pub struct Config {
     pub key_file: PathBuf,
     pub vhosts_root: PathBuf,
     pub generated_dir: PathBuf,
+    /// Where the agent reports what it did. The panel only reads here.
+    pub status_dir: PathBuf,
     pub server_ip: String,
     /// Derive the encryption key from this instead of secret.key.
     pub secret: Option<String>,
@@ -51,6 +53,9 @@ impl Config {
         if let Some(v) = var("PANEL_GENERATED_DIR") {
             c.generated_dir = absolute(v.into());
         }
+        if let Some(v) = var("PANEL_STATUS_DIR") {
+            c.status_dir = absolute(v.into());
+        }
         c.server_ip = var("PANEL_SERVER_IP").unwrap_or(c.server_ip);
         c.secret = var("PANEL_SECRET");
         c.login_ip_limit = var("PANEL_LOGIN_IP_LIMIT").and_then(|p| p.parse().ok()).unwrap_or(c.login_ip_limit);
@@ -70,6 +75,7 @@ impl Config {
             key_file: data_dir.join("secret.key"),
             vhosts_root: data_dir.join("vhosts"),
             generated_dir: data_dir.join("generated"),
+            status_dir: data_dir.join("status"),
             data_dir,
             server_ip: "203.0.113.10".into(),
             secret: None,

@@ -25,8 +25,8 @@ import (
 )
 
 type Agent struct {
-	Generated, Vhosts, KeyFile, NginxDir, PHPDir, LEDir, Archive, Plugins, MailDir, ACMEEmail, WebUser, PanelUser, CronDir, BackupDir string
-	BackupKeep                                                                                                                        int
+	Generated, Vhosts, KeyFile, NginxDir, PHPDir, LEDir, Archive, Plugins, MailDir, ACMEEmail, WebUser, PanelUser, CronDir, BackupDir, StatusDir string
+	BackupKeep                                                                                                                                   int
 
 	bad      map[string]string // input path -> content that already failed, so a broken file is logged once
 	badSince time.Time
@@ -51,14 +51,15 @@ func main() {
 	flag.StringVar(&a.NginxDir, "nginx-dir", "/etc/nginx/sites-enabled", "where vhost files are installed")
 	flag.StringVar(&a.PHPDir, "php-dir", "/etc/php", "PHP config root, one directory per version")
 	flag.StringVar(&a.LEDir, "letsencrypt-dir", "/etc/letsencrypt", "certbot config directory")
-	flag.StringVar(&a.Archive, "archive", "/var/lib/webnoobs/archive", "where removed sites are archived")
+	flag.StringVar(&a.Archive, "archive", "/var/lib/webnoobs-agent/archive", "where removed sites are archived")
+	flag.StringVar(&a.StatusDir, "status", "/var/lib/webnoobs-agent/status", "where the agent reports per site whether its config is live (PANEL_STATUS_DIR)")
 	flag.StringVar(&a.Plugins, "plugins", "/etc/webnoobs/plugins", "plugin directory")
 	flag.StringVar(&a.MailDir, "mail-dir", "/etc/webnoobs/mail", "where the Dovecot/Postfix maps are written")
 	flag.StringVar(&a.ACMEEmail, "acme-email", "", "contact address for Let's Encrypt")
 	flag.StringVar(&a.WebUser, "web-user", "www-data", "user that nginx runs as")
 	flag.StringVar(&a.PanelUser, "panel-user", "webnoobs", "user that the panel runs as (its file manager writes into the sites)")
 	flag.StringVar(&a.CronDir, "cron-dir", "/etc/cron.d", "where the sites' scheduled tasks are installed")
-	flag.StringVar(&a.BackupDir, "backup-dir", "/var/lib/webnoobs/backups", "where the nightly backups go; empty turns them off")
+	flag.StringVar(&a.BackupDir, "backup-dir", "/var/lib/webnoobs-agent/backups", "where the nightly backups go; empty turns them off")
 	flag.IntVar(&a.BackupKeep, "backup-keep", 7, "how many nightly backups to keep")
 	interval := flag.Duration("interval", 5*time.Second, "time between passes")
 	once := flag.Bool("once", false, "run one pass and exit")
@@ -266,13 +267,21 @@ func (a *Agent) syncNginx() {
 			log.Printf("nginx: %v", err)
 			continue
 		}
-		if old, _ := os.ReadFile(a.vhostFile(name)); string(old) == string(conf) || a.failedOnce(f, conf) {
+		if old, _ := os.ReadFile(a.vhostFile(name)); string(old) == string(conf) {
+			if !exists(a.statusFile(name)) { // applied by an agent that did not report yet
+				a.report(name, conf, nil)
+			}
+			continue
+		}
+		if a.failedOnce(f, conf) {
 			continue
 		}
 		if err := a.applyVhost(name, conf); err != nil {
 			log.Printf("nginx: %s not applied: %v", name, err)
+			a.report(name, conf, err)
 			continue
 		}
+		a.report(name, conf, nil)
 		delete(a.bad, f)
 		changed = true
 		log.Printf("nginx: applied %s", name)
@@ -283,6 +292,7 @@ func (a *Agent) syncNginx() {
 		name := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(f), "webnoobs-"), ".conf")
 		if !want[name] && os.Remove(f) == nil {
 			changed = true
+			os.Remove(a.statusFile(name))
 			if err := a.setPool(name, "", ""); err != nil {
 				log.Printf("php: %v", err)
 			}
@@ -293,6 +303,24 @@ func (a *Agent) syncNginx() {
 		if _, err := run("", "systemctl", "reload", "nginx"); err != nil {
 			log.Printf("nginx: %v", err)
 		}
+	}
+}
+
+func (a *Agent) statusFile(name string) string { return filepath.Join(a.StatusDir, name+".json") }
+
+// report tells the panel what became of a vhost, so people see "live" or the
+// reason it is not, instead of guessing. "config" names the exact file this is
+// about; the panel shows "waiting" when it has written a newer one since.
+// The directory must not be writable by the panel user: root writes here.
+func (a *Agent) report(name string, conf []byte, problem error) {
+	sum := sha256.Sum256(conf)
+	status := map[string]string{"state": "applied", "config": hex.EncodeToString(sum[:]), "at": time.Now().UTC().Format(time.RFC3339)}
+	if problem != nil {
+		status["state"], status["message"] = "failed", problem.Error()
+	}
+	raw, _ := json.Marshal(status)
+	if err := writeAtomic(a.statusFile(name), raw, 0o644); err != nil {
+		log.Printf("status: %v", err)
 	}
 }
 

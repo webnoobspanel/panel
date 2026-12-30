@@ -125,6 +125,7 @@ HTTPS certificates can only be issued once the A/AAAA records resolve to the ser
 | `PANEL_DATA_DIR` | `./data` | SQLite DB, secret key, generated config |
 | `PANEL_VHOSTS_ROOT` | `$DATA/vhosts` | e.g. `/var/www/vhosts` |
 | `PANEL_GENERATED_DIR` | `$DATA/generated` | Where the agent looks |
+| `PANEL_STATUS_DIR` | `$DATA/status` | Where the agent reports whether a site's config is live (its `-status`); the panel only reads it |
 | `PANEL_SERVER_IP` | `203.0.113.10` | Shown to customers as the address to point their DNS at |
 | `PANEL_SECRET` | — | Optional: derive the encryption key from this instead of `secret.key` |
 | `PANEL_LOGIN_IP_LIMIT` | `20` | Login attempts per IP per 15 minutes |

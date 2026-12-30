@@ -17,6 +17,7 @@ Environment=PANEL_ORIGIN=https://panel.example.com
 Environment=PANEL_DATA_DIR=/var/lib/webnoobs
 Environment=PANEL_VHOSTS_ROOT=/var/www/vhosts
 Environment=PANEL_GENERATED_DIR=/var/lib/webnoobs/generated
+Environment=PANEL_STATUS_DIR=/var/lib/webnoobs-agent/status
 
 # Sandbox: the panel needs its data dir and the vhosts tree, nothing else.
 NoNewPrivileges=yes

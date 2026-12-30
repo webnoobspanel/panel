@@ -1,5 +1,6 @@
 use super::{audit, Actor};
 use crate::config::{DEFAULT_PHP, PHP_VERSIONS};
+use crate::crypto::sha256;
 use crate::db;
 use crate::error::{http, invalid, Res};
 use crate::provision::{create_docroot, docroot, remove_domain_config, sync_domain, write_mail_job};
@@ -72,6 +73,24 @@ pub fn domains_for(cx: Cx, user: &User) -> Res<Vec<Domain>> {
     }
 }
 
+/// What the agent reported for the domain's current config: "applied", "failed" (with its reason) or
+/// "pending" when it has not handled this version yet.
+pub fn agent_status(cx: Cx, d: &Domain) -> (&'static str, Option<String>) {
+    let cfg = &cx.app.cfg;
+    let read = |file: std::path::PathBuf| std::fs::read_to_string(file).unwrap_or_default();
+    let conf = read(cfg.generated_dir.join("nginx").join(format!("{}.conf", d.name)));
+    let report: Value = serde_json::from_str(&read(cfg.status_dir.join(format!("{}.json", d.name)))).unwrap_or_default();
+    // A report about an older config says nothing about this one.
+    if report["config"].as_str() != Some(sha256(&conf).as_str()) {
+        return ("pending", None);
+    }
+    match report["state"].as_str() {
+        Some("applied") => ("applied", None),
+        Some("failed") => ("failed", Some(report["message"].as_str().unwrap_or_default().chars().take(500).collect())),
+        _ => ("pending", None),
+    }
+}
+
 pub fn serialize(cx: Cx, d: &Domain) -> Res<Value> {
     let mut out = json!({
         "id": d.id,
@@ -85,6 +104,7 @@ pub fn serialize(cx: Cx, d: &Domain) -> Res<Value> {
         "docroot": docroot(&cx.app.cfg, &d.name)?.display().to_string(),
         "server_ip": cx.app.cfg.server_ip,
         "created_at": iso(d.created_at),
+        "agent_state": agent_status(cx, d).0,
     });
     if let Some(n) = d.mailbox_count {
         out["mailbox_count"] = json!(n);

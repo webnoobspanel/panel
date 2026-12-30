@@ -1,6 +1,9 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -34,7 +37,7 @@ func setup(t *testing.T, fail map[string]error) (*Agent, *[]string) {
 	a := &Agent{
 		Generated: filepath.Join(d, "generated"), Vhosts: "/var/www/vhosts", NginxDir: filepath.Join(d, "nginx"),
 		PHPDir: filepath.Join(d, "php"), LEDir: filepath.Join(d, "le"), Archive: filepath.Join(d, "archive"),
-		Plugins: filepath.Join(d, "plugins"), MailDir: filepath.Join(d, "mail"), WebUser: "www-data", PanelUser: "webnoobs", CronDir: filepath.Join(d, "cron.d"),
+		Plugins: filepath.Join(d, "plugins"), MailDir: filepath.Join(d, "mail"), WebUser: "www-data", PanelUser: "webnoobs", CronDir: filepath.Join(d, "cron.d"), StatusDir: filepath.Join(d, "status"),
 	}
 	for _, v := range []string{"8.2", "8.3"} {
 		os.MkdirAll(filepath.Join(a.PHPDir, v, "fpm", "pool.d"), 0o755)
@@ -483,5 +486,38 @@ func TestBackup(t *testing.T) {
 	a.backup(at(4).AddDate(0, 0, 1))
 	if len(*calls) != n {
 		t.Error("ran although backups are off")
+	}
+}
+
+func TestStatusReport(t *testing.T) {
+	a, _ := setup(t, map[string]error{"certbot": errors.New("dns does not resolve")})
+	read := func() map[string]string {
+		var s map[string]string
+		raw, _ := os.ReadFile(a.statusFile("example.com"))
+		json.Unmarshal(raw, &s)
+		return s
+	}
+	sum := func(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
+
+	put(t, filepath.Join(a.Generated, "nginx", "example.com.conf"), golden(t, "ssl.conf"))
+	a.Pass()
+	if s := read(); s["state"] != "failed" || !strings.Contains(s["message"], "dns does not resolve") || s["config"] != sum(golden(t, "ssl.conf")) {
+		t.Fatalf("failed certificate not reported: %v", s)
+	}
+	put(t, filepath.Join(a.Generated, "nginx", "example.com.conf"), golden(t, "plain.conf"))
+	a.Pass()
+	if s := read(); s["state"] != "applied" || s["message"] != "" || s["config"] != sum(golden(t, "plain.conf")) {
+		t.Fatalf("applied vhost not reported: %v", s)
+	}
+	// An agent that never reported catches up without touching nginx.
+	os.Remove(a.statusFile("example.com"))
+	a.Pass()
+	if read()["state"] != "applied" {
+		t.Error("status not written for an already installed vhost")
+	}
+	os.Remove(filepath.Join(a.Generated, "nginx", "example.com.conf"))
+	a.Pass()
+	if exists(a.statusFile("example.com")) {
+		t.Error("status outlived the site")
 	}
 }

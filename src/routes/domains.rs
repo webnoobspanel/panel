@@ -163,6 +163,14 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
         post_button(rq, &format!("{base}/delete"), "Delete domain", Btn { cls: "danger", confirm: &confirm, ..Btn::default() })
     });
 
+    let on_server = match domains::agent_status(rq.cx, &domain) {
+        ("applied", _) => html!(r#"<em class="pill lime">live</em>"#),
+        // The reason can name paths and commands of the server, so only admins see it.
+        ("failed", Some(reason)) if user.is_admin => html!(r#"<em class="pill red">not applied</em> <span class="mono">{}</span>"#, reason),
+        ("failed", _) => html!(r#"<em class="pill red">not applied</em> Often the DNS of the domain does not point to this server yet."#),
+        _ => html!(r#"<em class="pill">waiting for the agent</em>"#),
+    };
+
     let body = html!(
         r#"
       {}
@@ -182,6 +190,7 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
         <section class="card">
           <h2>Details</h2>
           <dl class="facts">
+            <dt>On the server</dt><dd>{}</dd>
             <dt>Web root</dt><dd class="mono clip">{}</dd>
             <dt>Server IP</dt><dd class="mono">{}</dd>
             <dt>Created</dt><dd class="mono">{}</dd>
@@ -204,6 +213,7 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
         php_options(&domain.php_version),
         on(domain.ssl_enabled, " checked"),
         on(domain.force_https, " checked"),
+        on_server,
         docroot(&rq.cx.app.cfg, &domain.name)?.display().to_string(),
         rq.cx.app.cfg.server_ip,
         format_date(domain.created_at),

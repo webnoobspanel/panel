@@ -497,3 +497,35 @@ fn scheduled_tasks_are_validated_scoped_and_written_for_the_agent() {
     assert!(!file.exists(), "deleting the domain removes its tasks");
     assert_eq!(site.count("SELECT COUNT(*) FROM cron_jobs"), 0);
 }
+
+#[test]
+fn the_domain_page_shows_what_the_agent_reported() {
+    let site = site();
+    let id = with_alice_domain(&site);
+    site.user("root", "admin");
+    let mut alice = site.login("alice");
+    let mut root = site.login("root");
+    let url = format!("/domains/{id}");
+    assert!(alice.get(&url).text.contains("waiting for the agent"), "nothing reported yet");
+
+    let conf = fs::read_to_string(site.dir.join("generated/nginx/alice-shop.com.conf")).unwrap();
+    let report = |state: &str, config: &str| {
+        fs::create_dir_all(site.dir.join("status")).unwrap();
+        let body = serde_json::json!({ "state": state, "config": config, "message": "certbot: <b>/etc/letsencrypt</b> failed" });
+        fs::write(site.dir.join("status/alice-shop.com.json"), body.to_string()).unwrap();
+    };
+    report("applied", &c::sha256(&conf));
+    assert!(alice.get(&url).text.contains(r#"<em class="pill lime">live</em>"#));
+
+    report("failed", &c::sha256(&conf));
+    let customer = alice.get(&url).text;
+    assert!(customer.contains("not applied") && customer.contains("DNS") && !customer.contains("letsencrypt"), "customers do not see server details");
+    let admin = root.get(&url).text;
+    assert!(admin.contains("certbot: &lt;b&gt;/etc/letsencrypt&lt;/b&gt; failed"), "admins see the reason, escaped");
+
+    // A report about an older config does not count for the new one.
+    alice.post(&format!("{url}/settings"), &[("php_version", "8.2")]);
+    assert!(alice.get(&url).text.contains("waiting for the agent"));
+    fs::write(site.dir.join("status/alice-shop.com.json"), "not json").unwrap();
+    assert_eq!(alice.get(&url).status, 200);
+}

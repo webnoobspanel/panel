@@ -53,7 +53,7 @@ fn the_agent_applies_what_the_panel_writes() {
     let out = Command::new(agent)
         .args(["-once", "-generated", &path("generated"), "-vhosts", &path("vhosts"), "-key", &path("secret.key")])
         .args(["-nginx-dir", &path("etc/nginx"), "-php-dir", &path("etc/php"), "-letsencrypt-dir", &path("etc/letsencrypt")])
-        .args(["-archive", &path("archive"), "-plugins", &path("plugins"), "-mail-dir", &path("mail"), "-cron-dir", &path("etc/cron.d"), "-backup-dir", ""])
+        .args(["-archive", &path("archive"), "-plugins", &path("plugins"), "-mail-dir", &path("mail"), "-cron-dir", &path("etc/cron.d"), "-backup-dir", "", "-status", &path("status")])
         .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()))
         .env("WN_LOG", &log)
         .env_remove("PANEL_SECRET")
@@ -86,6 +86,9 @@ fn the_agent_applies_what_the_panel_writes() {
     // The scheduled task runs as that account, in the site's web root.
     let tab = fs::read_to_string(dir.join("etc/cron.d").join(user)).expect(&agent_log);
     assert!(tab.ends_with(&format!("*/5 * * * * {user} cd {} && php cron.php\n", path("vhosts/example.com/httpdocs"))), "{tab}");
+
+    // The panel now knows its config is live.
+    assert!(root.get("/domains/1").text.contains(r#"<em class="pill lime">live</em>"#), "{agent_log}");
 
     // The deleted site was archived before its files went away.
     assert!(!dir.join("vhosts/gone.com").exists(), "{agent_log}");

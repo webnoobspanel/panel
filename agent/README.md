@@ -28,9 +28,15 @@ from the repository root.
 | `databases/*.json` | `create` / `password` / `drop` through the `mysql` client. Password is decrypted with the panel key, never written to disk |
 | `mail/*.json` | `set` / `delete`. Maintains `/etc/webnoobs/mail/passwd` (Dovecot passwd-file, SHA512-CRYPT) and `mailboxes` + `domains` (Postfix maps, `postmap`ped) |
 | `cron/<domain>.json` | The site's scheduled tasks, installed as `/etc/cron.d/wn-<hash>`. Every task runs as the site's own account in its web root. Schedules are five plain cron fields; a list with anything else is not installed at all |
-| (nothing, once a day after 03:00) | Backup: one `tar.gz` per site and one `mysqldump` of all databases in `/var/lib/webnoobs/backups/`, the newest 7 kept (`-backup-keep`). Mailboxes are not included |
-| `removed/<domain>.json` | Site directory is archived to `/var/lib/webnoobs/archive/` and only then deleted. Skipped if the domain was added again |
+| (nothing, once a day after 03:00) | Backup: one `tar.gz` per site and one `mysqldump` of all databases in `/var/lib/webnoobs-agent/backups/`, the newest 7 kept (`-backup-keep`). Mailboxes are not included |
+| `removed/<domain>.json` | Site directory is archived to `/var/lib/webnoobs-agent/archive/` and only then deleted. Skipped if the domain was added again |
 | `<kind>/*.json`, anything else | Handed to the plugin named `<kind>` |
+
+For every site the agent writes `/var/lib/webnoobs-agent/status/<domain>.json`
+(`applied`, or `failed` with the reason). The panel shows it on the domain page
+as "live", "not applied" or "waiting for the agent". Everything root writes
+(status, archive, backups) lives in `/var/lib/webnoobs-agent/`, which the
+panel user must not be able to write to.
 
 A job that fails is renamed to `*.json.failed` and logged; a vhost that fails
 is logged once and retried hourly (for example when DNS did not resolve yet
