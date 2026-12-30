@@ -33,7 +33,7 @@ func setup(t *testing.T, fail map[string]error) (*Agent, *[]string) {
 	a := &Agent{
 		Generated: filepath.Join(d, "generated"), Vhosts: "/var/www/vhosts", NginxDir: filepath.Join(d, "nginx"),
 		PHPDir: filepath.Join(d, "php"), LEDir: filepath.Join(d, "le"), Archive: filepath.Join(d, "archive"),
-		Plugins: filepath.Join(d, "plugins"), MailDir: filepath.Join(d, "mail"), WebUser: "www-data",
+		Plugins: filepath.Join(d, "plugins"), MailDir: filepath.Join(d, "mail"), WebUser: "www-data", PanelUser: "webnoobs",
 	}
 	for _, v := range []string{"8.2", "8.3"} {
 		os.MkdirAll(filepath.Join(a.PHPDir, v, "fpm", "pool.d"), 0o755)
@@ -346,5 +346,45 @@ func TestPlugins(t *testing.T) {
 	}
 	if !exists(orphan) {
 		t.Fatal("job without a plugin must stay queued")
+	}
+}
+
+func TestSiteUser(t *testing.T) {
+	a, calls := setup(t, map[string]error{"id -u": errors.New("no such user")})
+	put(t, filepath.Join(a.Generated, "nginx", "example.com.conf"), golden(t, "plain.conf"))
+	a.Pass()
+	user := siteUser("example.com")
+	if len(user) > 32 || user == siteUser("example.org") {
+		t.Fatalf("bad user name %q", user)
+	}
+	for _, want := range []string{
+		"useradd --system --user-group --no-create-home --home-dir /var/www/vhosts/example.com --shell /usr/sbin/nologin " + user,
+		"chown -hR " + user + ":" + user + " /var/www/vhosts/example.com",
+		"setfacl -RP -d -m u:webnoobs:rwX,u:www-data:rX,u:" + user + ":rwX /var/www/vhosts/example.com",
+	} {
+		if !ran(calls, want) {
+			t.Errorf("did not run %q; ran %q", want, *calls)
+		}
+	}
+	pool, _ := os.ReadFile(filepath.Join(a.PHPDir, "8.3", "fpm", "pool.d", "webnoobs-example.com.conf"))
+	if !strings.Contains(string(pool), "user = "+user+"\n") || !strings.Contains(string(pool), "listen.owner = www-data\n") {
+		t.Errorf("pool does not run as the site user:\n%s", pool)
+	}
+
+	// The account goes away with the site.
+	os.Remove(filepath.Join(a.Generated, "nginx", "example.com.conf"))
+	put(t, filepath.Join(a.Generated, "removed", "example.com.json"), []byte("{}"))
+	a.Pass()
+	if !ran(calls, "userdel "+user) {
+		t.Errorf("userdel not run; ran %q", *calls)
+	}
+}
+
+func TestSiteUserFailureKeepsTheVhostOut(t *testing.T) {
+	a, _ := setup(t, map[string]error{"chown": errors.New("boom")})
+	put(t, filepath.Join(a.Generated, "nginx", "example.com.conf"), golden(t, "plain.conf"))
+	a.Pass()
+	if exists(a.vhostFile("example.com")) {
+		t.Error("vhost installed although the site user could not be set up")
 	}
 }

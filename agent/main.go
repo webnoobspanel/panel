@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"encoding/hex"
 	"flag"
 	"fmt"
 	"log"
@@ -24,7 +25,7 @@ import (
 )
 
 type Agent struct {
-	Generated, Vhosts, KeyFile, NginxDir, PHPDir, LEDir, Archive, Plugins, MailDir, ACMEEmail, WebUser string
+	Generated, Vhosts, KeyFile, NginxDir, PHPDir, LEDir, Archive, Plugins, MailDir, ACMEEmail, WebUser, PanelUser string
 
 	bad      map[string]string // input path -> content that already failed, so a broken file is logged once
 	badSince time.Time
@@ -53,7 +54,8 @@ func main() {
 	flag.StringVar(&a.Plugins, "plugins", "/etc/webnoobs/plugins", "plugin directory")
 	flag.StringVar(&a.MailDir, "mail-dir", "/etc/webnoobs/mail", "where the Dovecot/Postfix maps are written")
 	flag.StringVar(&a.ACMEEmail, "acme-email", "", "contact address for Let's Encrypt")
-	flag.StringVar(&a.WebUser, "web-user", "www-data", "user that nginx and the PHP pools run as")
+	flag.StringVar(&a.WebUser, "web-user", "www-data", "user that nginx runs as")
+	flag.StringVar(&a.PanelUser, "panel-user", "webnoobs", "user that the panel runs as (its file manager writes into the sites)")
 	interval := flag.Duration("interval", 5*time.Second, "time between passes")
 	once := flag.Bool("once", false, "run one pass and exit")
 	flag.Parse()
@@ -275,7 +277,7 @@ func (a *Agent) syncNginx() {
 		name := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(f), "webnoobs-"), ".conf")
 		if !want[name] && os.Remove(f) == nil {
 			changed = true
-			if err := a.setPool(name, ""); err != nil {
+			if err := a.setPool(name, "", ""); err != nil {
 				log.Printf("php: %v", err)
 			}
 			log.Printf("nginx: removed %s", name)
@@ -333,15 +335,51 @@ func (a *Agent) applyVhost(name string, conf []byte) error {
 			return err
 		}
 	}
-	if err := a.setPool(name, php); err != nil {
+	user, err := a.ensureSiteUser(name)
+	if err != nil {
+		return err
+	}
+	if err := a.setPool(name, php, user); err != nil {
 		return err
 	}
 	return install(conf)
 }
 
+// siteUser is the Unix account a site's PHP runs as: one per domain, so one
+// customer's code cannot read another customer's files.
+func siteUser(name string) string {
+	sum := sha256.Sum256([]byte(name)) // domain names are longer than Linux allows for user names
+	return "wn-" + hex.EncodeToString(sum[:6])
+}
+
+// ensureSiteUser creates the site's account and hands it the site's folder.
+// The panel's file manager and nginx get in through ACLs, so no service has
+// to be restarted to pick up a new group. Needs the acl package.
+func (a *Agent) ensureSiteUser(name string) (string, error) {
+	user, site := siteUser(name), a.Vhosts+"/"+name
+	if _, err := run("", "id", "-u", user); err != nil {
+		if _, err := run("", "useradd", "--system", "--user-group", "--no-create-home", "--home-dir", site, "--shell", "/usr/sbin/nologin", user); err != nil {
+			return "", err
+		}
+	}
+	acl := "u:" + a.PanelUser + ":rwX,u:" + a.WebUser + ":rX"
+	for _, c := range [][]string{
+		// -h / -P: never follow a symlink a customer placed in their site.
+		{"chown", "-hR", user + ":" + user, site},
+		{"chmod", "750", site},
+		{"setfacl", "-RP", "-m", acl, site},
+		{"setfacl", "-RP", "-d", "-m", acl + ",u:" + user + ":rwX", site},
+	} {
+		if _, err := run("", c[0], c[1:]...); err != nil {
+			return "", err
+		}
+	}
+	return user, nil
+}
+
 // setPool makes sure the site has a PHP-FPM pool for exactly one version
 // (or none when php is ""), and reloads the services it touched.
-func (a *Agent) setPool(name, php string) error {
+func (a *Agent) setPool(name, php, user string) error {
 	if php != "" && !exists(filepath.Join(a.PHPDir, php, "fpm", "pool.d")) {
 		return fmt.Errorf("PHP %s is not installed", php)
 	}
@@ -366,7 +404,7 @@ pm = ondemand
 pm.max_children = 8
 pm.process_idle_timeout = 30s
 php_admin_value[open_basedir] = %s/%s/:/tmp/
-`, name, a.WebUser, a.WebUser, php, name, a.WebUser, a.WebUser, a.Vhosts, name)
+`, name, user, user, php, name, a.WebUser, a.WebUser, a.Vhosts, name)
 			if old, _ := os.ReadFile(file); string(old) == pool {
 				continue
 			}
@@ -595,6 +633,7 @@ func (a *Agent) removed() {
 			}
 			log.Printf("removed: %s archived to %s", name, tarball)
 		}
+		run("", "userdel", siteUser(name)) // fails if the site never had an account; nothing to do then
 		os.Remove(m)
 		delete(a.bad, m)
 		a.hook("domain-removed", map[string]any{"domain": name})

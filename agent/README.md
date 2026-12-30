@@ -12,7 +12,7 @@ systemctl enable --now webnoobs-agent
 ```
 
 Needs on the host (Debian 12+): `nginx`, `php8.x-fpm`, `certbot`, `mariadb-server`
-(root over the unix socket), `openssl`, `tar`, and for mail `postfix` + `dovecot`.
+(root over the unix socket), `openssl`, `tar`, `acl`, and for mail `postfix` + `dovecot`.
 `webnoobs-agent -h` lists every path flag. `-once` runs a single pass.
 
 To test panel and agent together (Linux; nginx, certbot and mysql are replaced
@@ -23,7 +23,7 @@ from the repository root.
 
 | Input from the panel | Action |
 |---|---|
-| `nginx/<domain>.conf` | Checked line by line against the exact set of lines the panel may emit for that domain. Creates the site's PHP-FPM pool for the chosen version, gets a Let's Encrypt certificate when HTTPS is on and none exists, installs the file as `sites-enabled/webnoobs-<domain>.conf`, runs `nginx -t`, rolls back on failure, reloads |
+| `nginx/<domain>.conf` | Checked line by line against the exact set of lines the panel may emit for that domain. Creates a Unix account for the site (`wn-<hash>`), hands it the site's folder (the panel and nginx get in through ACLs) and runs the site's own PHP-FPM pool as that account, so one customer's code cannot read another's files. Then gets a Let's Encrypt certificate when HTTPS is on and none exists, installs the file as `sites-enabled/webnoobs-<domain>.conf`, runs `nginx -t`, rolls back on failure, reloads |
 | file disappears | vhost and PHP pool removed |
 | `databases/*.json` | `create` / `password` / `drop` through the `mysql` client. Password is decrypted with the panel key, never written to disk |
 | `mail/*.json` | `set` / `delete`. Maintains `/etc/webnoobs/mail/passwd` (Dovecot passwd-file, SHA512-CRYPT) and `mailboxes` + `domains` (Postfix maps, `postmap`ped) |
@@ -82,8 +82,7 @@ has no pages for them yet:
 | Feature | Status |
 |---|---|
 | DNS zones | Not managed. Customers keep DNS at their registrar (see the main README) |
-| FTP / SSH accounts | None. Files are edited in the panel's file manager |
-| Per-site system users | All sites run as the one web user (`-web-user`). Each has its own PHP-FPM pool locked to its folder with `open_basedir`, but there is no Unix-level separation |
+| FTP / SSH accounts | None. Files are edited in the panel's file manager. Each site has a Unix account, but it has no password and no shell |
 | Cron jobs, backups and restore | None. Removed sites are archived once; there are no scheduled backups |
 | Firewall, fail2ban, statistics, webmail, spam filter, DKIM signing | Install and configure on the host yourself |
 | App installers (WordPress toolkit), Git deploy, Docker | None |

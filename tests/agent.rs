@@ -41,9 +41,11 @@ fn the_agent_applies_what_the_panel_writes() {
         fs::write(&file, format!("#!/bin/sh\necho \"{name} $*\" >> \"$WN_LOG\"\ncat >> \"$WN_LOG\"\n{extra}")).unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
     };
-    for name in ["nginx", "systemctl", "mysql", "postmap"] {
+    for name in ["nginx", "systemctl", "mysql", "postmap", "useradd", "userdel", "chown", "chmod", "setfacl"] {
         stub(name, "");
     }
+    // No site has an account yet.
+    stub("id", "exit 1\n");
     stub("certbot", "while [ $# -gt 0 ]; do case \"$1\" in -d) [ -z \"$d\" ] && d=\"$2\";; --config-dir) c=\"$2\";; esac; shift; done\nmkdir -p \"$c/live/$d\" && touch \"$c/live/$d/fullchain.pem\"\n");
 
     let path = |p: &str| dir.join(p).to_str().unwrap().to_string();
@@ -65,6 +67,13 @@ fn the_agent_applies_what_the_panel_writes() {
     assert_eq!(fs::read_to_string(dir.join("etc/nginx/webnoobs-example.com.conf")).expect(&agent_log), generated);
     assert!(commands.contains("certbot certonly --webroot") && commands.contains("-d example.com -d www.example.com"), "{commands}");
     assert!(fs::read_to_string(dir.join("etc/php/8.3/fpm/pool.d/webnoobs-example.com.conf")).unwrap().contains("listen = /run/php/php8.3-fpm-example.com.sock"));
+
+    // Each site got its own Unix account, and the panel user can still reach the files.
+    let pool = fs::read_to_string(dir.join("etc/php/8.3/fpm/pool.d/webnoobs-example.com.conf")).unwrap();
+    let user = between(&pool, "user = ", "\n").unwrap();
+    assert!(user.starts_with("wn-") && commands.contains(&format!("useradd --system --user-group --no-create-home --home-dir {} ", path("vhosts/example.com"))), "{commands}");
+    assert!(commands.contains(&format!("chown -hR {user}:{user} {}", path("vhosts/example.com"))) && commands.contains("setfacl -RP -m u:webnoobs:rwX,u:www-data:rX"));
+    assert_eq!(commands.matches("userdel wn-").count(), 1, "the deleted site's account is removed");
 
     // The database password the admin saw is the one the agent sets: sealed by Rust, opened by Go.
     assert!(commands.contains("CREATE DATABASE IF NOT EXISTS `root_shop`"), "{commands}\n{agent_log}");
