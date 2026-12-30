@@ -63,6 +63,9 @@ func setup(t *testing.T, fail map[string]error) (*Agent, *[]string) {
 			}
 			return "active\n", nil
 		}
+		if name == "du" {
+			return "2048\t" + args[len(args)-1] + "\n", nil
+		}
 		if name == "stat" {
 			return statOwner, nil
 		}
@@ -772,5 +775,21 @@ func TestHealth(t *testing.T) {
 	a.health(now.Add(30 * time.Second))
 	if len(*calls) != n {
 		t.Error("asked systemd again within the minute")
+	}
+}
+
+func TestUsage(t *testing.T) {
+	a, calls := setup(t, nil)
+	put(t, filepath.Join(a.Generated, "nginx", "example.com.conf"), golden(t, "plain.conf"))
+	now := time.Unix(1767135600, 0)
+	a.usage(now)
+	raw, _ := os.ReadFile(filepath.Join(a.StatusDir, "usage.json"))
+	if string(raw) != `{"at":1767135600,"kb":{"example.com":2048}}` || !ran(calls, "du -sk -- /var/www/vhosts/example.com") {
+		t.Fatalf("report: %s; ran %q", raw, *calls)
+	}
+	n := len(*calls)
+	a.usage(now.Add(30 * time.Minute))
+	if len(*calls) != n {
+		t.Error("measured again within the hour")
 	}
 }

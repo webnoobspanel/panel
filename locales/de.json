@@ -110,6 +110,7 @@
   "Details": "Details",
   "Device": "Gerät",
   "Disk": "Speicherplatz",
+  "Disk usage": "Speicherverbrauch",
   "Domain": "Domain",
   "Domain labels use a–z, 0–9 and hyphens, and cannot start or end with a hyphen. Use punycode (xn--) for IDNs.": "Domain-Teile bestehen aus a–z, 0–9 und Bindestrichen und dürfen nicht mit einem Bindestrich beginnen oder enden. Für Umlaut-Domains bitte Punycode (xn--) verwenden.",
   "Domain limit": "Domain-Limit",

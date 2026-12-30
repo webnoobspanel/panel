@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -33,6 +34,7 @@ type Agent struct {
 	BackupKeep                                                                                                                                             int
 
 	healthAt time.Time
+	usageAt  time.Time
 	bad      map[string]string // input path -> content that already failed, so a broken file is logged once
 	badSince time.Time
 }
@@ -99,6 +101,7 @@ func (a *Agent) Pass() {
 	a.pluginJobs()
 	a.backup(time.Now())
 	a.health(time.Now())
+	a.usage(time.Now())
 }
 
 // health tells the panel once a minute that the agent is alive and which of
@@ -126,6 +129,31 @@ func (a *Agent) health(now time.Time) {
 	}
 	raw, _ := json.Marshal(map[string]any{"at": now.Unix(), "services": services})
 	if err := writeAtomic(filepath.Join(a.StatusDir, "server.json"), raw, 0o644); err != nil {
+		log.Printf("status: %v", err)
+	}
+}
+
+// usage measures once an hour how much disk each site takes, for the panel.
+// du only reads, and does not follow the symlinks a customer may have placed.
+func (a *Agent) usage(now time.Time) {
+	if now.Sub(a.usageAt) < time.Hour {
+		return
+	}
+	a.usageAt = now
+	kb := map[string]int64{}
+	sites, _ := filepath.Glob(filepath.Join(a.Generated, "nginx", "*.conf"))
+	for _, f := range sites {
+		name := strings.TrimSuffix(filepath.Base(f), ".conf")
+		if !validHostname(name) {
+			continue
+		}
+		out, err := run("", "du", "-sk", "--", a.Vhosts+"/"+name)
+		if n, perr := strconv.ParseInt(strings.Split(strings.TrimSpace(out)+"\t", "\t")[0], 10, 64); err == nil && perr == nil {
+			kb[name] = n
+		}
+	}
+	raw, _ := json.Marshal(map[string]any{"at": now.Unix(), "kb": kb})
+	if err := writeAtomic(filepath.Join(a.StatusDir, "usage.json"), raw, 0o644); err != nil {
 		log.Printf("status: %v", err)
 	}
 }

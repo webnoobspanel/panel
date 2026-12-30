@@ -93,6 +93,13 @@ pub fn agent_status(cx: Cx, d: &Domain) -> (&'static str, Option<String>) {
     }
 }
 
+/// How much disk the site's folder takes, as the agent last measured it (hourly). None until it has.
+pub fn disk_bytes(cx: Cx, d: &Domain) -> Option<u64> {
+    let raw = std::fs::read_to_string(cx.app.cfg.status_dir.join("usage.json")).ok()?;
+    let report: Value = serde_json::from_str(&raw).ok()?;
+    report["kb"][&d.name].as_u64()?.checked_mul(1024)
+}
+
 /// The DKIM public key the agent made for the domain, as the value of the TXT record `wn._domainkey`.
 /// None until the domain has a mailbox and the agent has seen it.
 pub fn dkim_record(cx: Cx, d: &Domain) -> Option<String> {
@@ -138,6 +145,7 @@ pub fn serialize(cx: Cx, d: &Domain) -> Res<Value> {
         "server_ip": cx.app.cfg.server_ip,
         "created_at": iso(d.created_at),
         "agent_state": agent_status(cx, d).0,
+        "disk_bytes": disk_bytes(cx, d),
         "sftp_enabled": d.sftp_enabled,
         "sftp_user": site_user(&d.name),
         "dkim_record": dkim_record(cx, d),

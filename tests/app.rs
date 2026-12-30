@@ -767,3 +767,14 @@ fn admins_see_whether_the_agent_is_alive_and_which_services_run() {
     let page = site.login("alice").get("/").text;
     assert!(!page.contains("The agent") && !page.contains("nginx · active"));
 }
+
+#[test]
+fn the_domain_page_shows_the_disk_usage_the_agent_measured() {
+    let site = site();
+    let id = with_alice_domain(&site);
+    let mut alice = site.login("alice");
+    assert!(alice.get(&format!("/domains/{id}")).text.contains("Disk usage"));
+    fs::create_dir_all(site.dir.join("status")).unwrap();
+    fs::write(site.dir.join("status/usage.json"), r#"{"at":1767135600,"kb":{"alice-shop.com":2048,"other.com":999999}}"#).unwrap();
+    assert!(alice.get(&format!("/domains/{id}")).text.contains("2.0 MB"));
+}

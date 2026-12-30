@@ -58,7 +58,7 @@ fn the_agent_applies_what_the_panel_writes() {
         fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
     };
     // gzip stays real: tar calls it.
-    for name in ["nginx", "systemctl", "mysql", "mysqldump", "postmap", "groupadd", "usermod", "chpasswd", "useradd", "userdel", "chown", "chmod", "setfacl"] {
+    for name in ["nginx", "systemctl", "mysql", "mysqldump", "postmap", "du", "groupadd", "usermod", "chpasswd", "useradd", "userdel", "chown", "chmod", "setfacl"] {
         stub(name, "");
     }
     // The example plugin shipped with the agent, installed the way its header says.

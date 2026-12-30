@@ -215,6 +215,7 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
           <dl class="facts">
             <dt>On the server</dt><dd>{}</dd>
             <dt>Web root</dt><dd class="mono clip">{}</dd>
+            <dt>Disk usage</dt><dd class="mono">{}</dd>
             <dt>Server IP</dt><dd class="mono">{}</dd>
             <dt>Created</dt><dd class="mono">{}</dd>
             <dt>Website</dt><dd><a class="mono" href="{}://{}/" rel="noopener noreferrer" target="_blank">{} ↗</a></dd>
@@ -240,6 +241,7 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
         on(domain.force_https, " checked"),
         on_server,
         docroot(&rq.cx.app.cfg, &domain.name)?.display().to_string(),
+        domains::disk_bytes(rq.cx, &domain).map(crate::sys::format_bytes).unwrap_or_else(|| "—".into()),
         rq.cx.app.cfg.server_ip,
         format_date(domain.created_at),
         if domain.ssl_enabled { "https" } else { "http" },
