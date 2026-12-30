@@ -182,6 +182,17 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/webnoobs-agent .
 docker run --rm -v "$PWD:/src:ro" -v /tmp/webnoobs-agent:/agent:ro debian:13 sh /src/e2e.sh
 ```
 
+Mount the panel's Linux binary as well and a second part runs the real panel
+as its unprivileged user: sign in, create a site, a database, a mailbox and an
+SFTP login over its pages and API, then check each of them against the real
+service with the password the panel showed:
+
+```sh
+cargo build --release   # in the repository root, on Linux
+docker run --rm -v "$PWD:/src:ro" -v /tmp/webnoobs-agent:/agent:ro \
+  -v "$PWD/../target/release/webnoobs-panel:/panel:ro" debian:13 sh /src/e2e.sh
+```
+
 sshd, Dovecot, Postfix and OpenDKIM are configured there from the blocks in
 this README, so those are checked too: a mail is delivered into a mailbox with
 the domain's DKIM signature, and forwards and the catch-all send mail on. Not

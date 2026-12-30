@@ -4,12 +4,15 @@
 #   GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/webnoobs-agent ./agent
 #   docker run --rm -v "$PWD/agent:/src:ro" -v /tmp/webnoobs-agent:/agent:ro debian:13 sh /src/e2e.sh
 #
+# With the panel's Linux binary mounted too (-v .../webnoobs-panel:/panel:ro), a second
+# part runs the real panel and drives it over its web pages and API.
+#
 # It installs nginx, PHP-FPM, MariaDB, Postfix and cron, feeds the agent what the
 # panel would write, and checks the result from the outside. Prints "ok"/"FAIL"
 # per check and exits non-zero if any failed.
 set -u
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq >/dev/null && apt-get install -y -qq nginx php8.4-fpm php8.4-mysql mariadb-server postfix acl cron curl openssl gzip procps openssh-server openssh-client sshpass dovecot-core dovecot-lmtpd opendkim >/dev/null 2>&1 || { echo "FAIL install"; exit 1; }
+apt-get update -qq >/dev/null && apt-get install -y -qq nginx php8.4-fpm php8.4-mysql mariadb-server postfix acl cron curl openssl gzip procps openssh-server openssh-client sshpass dovecot-core dovecot-lmtpd opendkim jq >/dev/null 2>&1 || { echo "FAIL install"; exit 1; }
 
 # Containers have no systemd: map the two things the agent asks of it onto the init scripts.
 cat > /usr/local/bin/systemctl <<'S'
@@ -28,7 +31,7 @@ useradd --system --user-group webnoobs
 # sshd, set up exactly as the README says.
 sed -n '/^Match Group webnoobs-sftp/,/^```/p' /src/README.md | grep -v '^```' > /etc/ssh/sshd_config.d/webnoobs.conf
 mkdir -p /run/sshd && /usr/sbin/sshd
-sftp_as() { sshpass -p "$PLAIN" sftp -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PreferredAuthentications=password -o BatchMode=no -b - "$1@127.0.0.1"; }
+sftp_as() { sshpass -p "${2:-$PLAIN}" sftp -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PreferredAuthentications=password -o BatchMode=no -b - "$1@127.0.0.1"; }
 
 # Dovecot, set up exactly as the README says.
 useradd --system --user-group --home-dir /var/vmail --create-home vmail
@@ -139,6 +142,49 @@ check "the removed site is gone: files, account, vhost"                   '[ ! -
 check "SFTP off: account locked and out of the group"                     'passwd -S $U | grep -q " L " && ! id -nG $U | grep -qw webnoobs-sftp'
 check "the dropped database and its backups are gone from the list"       '! mariadb -e "USE alice_shop" && [ ! -e $S/backups/db/alice_shop.json ]'
 check "still no failed job"                                               '! ls $G/*/*.failed'
+
+# Part two: the real panel writes the files. Set up as deploy/*.service do it.
+if [ -f /panel ]; then
+  P=http://127.0.0.1:8443; D=shop.example.net; W=$(site_user $D); NEW="a fresh pass phrase 1"
+  install -m 755 /panel /usr/local/bin/webnoobs-panel
+  chown -R webnoobs: /var/lib/webnoobs; chown webnoobs: $V
+  as_panel() { su -s /bin/sh webnoobs -c "cd /var/lib/webnoobs && umask 027 && PANEL_DATA_DIR=/var/lib/webnoobs PANEL_VHOSTS_ROOT=$V PANEL_STATUS_DIR=$S webnoobs-panel $*"; }
+  agent() { /agent -once -key /var/lib/webnoobs/secret.key >>/tmp/agent.log 2>&1; }
+  TEMP_PW=$(as_panel create-admin admin admin@example.com | sed -n 's/^Temporary password: //p')
+  as_panel serve >/tmp/panel.log 2>&1 &
+  for i in 1 2 3 4 5 6 7 8 9 10; do curl -s -o /dev/null $P/login && break; sleep 1; done
+  web() { curl -s -b /tmp/jar -c /tmp/jar -H "Origin: $P" "$@"; }   # the Origin header a browser sends
+  csrf() { web "$P$1" | grep -o 'name="_csrf" value="[^"]*"' | head -1 | cut -d'"' -f4; }
+  web -o /dev/null --data-urlencode "_csrf=$(csrf /login)" --data-urlencode "username=admin" --data-urlencode "password=$TEMP_PW" $P/login
+  web -o /dev/null --data-urlencode "_csrf=$(csrf /account/password)" --data-urlencode "current=$TEMP_PW" --data-urlencode "password=$NEW" --data-urlencode "confirm=$NEW" $P/account/password
+  TOKEN=$(web --data-urlencode "_csrf=$(csrf /account)" --data-urlencode "name=e2e" --data-urlencode "password=$NEW" -L $P/account/tokens | grep -o 'wn_[A-Za-z0-9_-]*' | head -1)
+  api() { curl -s -X "$1" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" ${3:+-d "$3"} "$P/api/v1$2"; }
+  check "panel: sign-in, forced password change and a new API token work"  '[ -n "$TOKEN" ] && [ "$(api GET /me | jq -r .data.username)" = admin ]'
+
+  ID=$(api POST /domains '{"name":"'$D'","php_version":"8.4"}' | jq -r .data.id)
+  check "panel: a new site waits for the agent"                             '[ "$(api GET /domains/$ID | jq -r .data.agent_state)" = pending ]'
+  agent
+  api PUT /domains/$ID/files/content '{"path":"index.php","create":true,"contents":"<?php echo \"from-panel \", posix_getpwuid(posix_geteuid())[\"name\"];"}' >/dev/null
+  check "panel: a page written in the file manager is served as the site's account" '[ "$(page $D)" = "from-panel $W" ]'
+  check "panel: the site shows as applied"                                  '[ "$(api GET /domains/$ID | jq -r .data.agent_state)" = applied ]'
+
+  DB=$(api POST /databases '{"name":"shop","domain_id":'$ID'}'); DBN=$(echo "$DB" | jq -r .data.name)
+  api POST /domains/$ID/mailboxes '{"local_part":"hello","password":"a good mailbox pass","quota_mb":50}' >/dev/null
+  SFTP_PW=$(api POST /domains/$ID/sftp | jq -r .data.sftp_password)
+  api PATCH /domains/$ID '{"ssl_enabled":true,"force_https":true}' >/dev/null
+  agent
+  check "panel: the database password it showed opens the database"         'mariadb -u "$(echo "$DB" | jq -r .data.user)" -p"$(echo "$DB" | jq -r .data.password)" -e "USE $DBN"'
+  check "panel: the mailbox password works in Dovecot"                      'doveadm auth test hello@$D "a good mailbox pass" | grep -q "auth succeeded"'
+  check "panel: the SFTP password it showed signs in"                       'echo "ls" | sftp_as $W "$SFTP_PW"'
+  check "panel: HTTPS is on after ticking the box"                          '[ "$(curl -sk --resolve $D:443:127.0.0.1 https://$D/)" = "from-panel $W" ]'
+  agent
+  check "panel: the site's access log arrives"                              'api GET /domains/$ID/logs | jq -r .data.access | grep -q "GET / "'
+  check "panel: the dashboard data shows the agent and nginx as running"    '[ "$(api GET /server | jq -r .data.agent.services.nginx)" = active ]'
+  api DELETE /domains/$ID >/dev/null; agent
+  check "panel: a deleted site is archived and no longer served"            '[ ! -e $V/$D ] && ls /var/lib/webnoobs-agent/archive/$D-*.tar.gz && [ "$(page $D)" != "from-panel $W" ]'
+  check "panel: no failed job"                                              '! ls $G/*/*.failed'
+  [ $fails -eq 0 ] || { echo "--- panel log ---"; tail -20 /tmp/panel.log; echo "$DB"; api GET /domains/$ID; }
+fi
 
 [ $fails -eq 0 ] || { echo "--- agent log ---"; cat /tmp/agent.log; echo "--- mail log ---"; tail -30 /var/log/postfix.log; cat /tmp/opendkim.err; doveadm log errors | tail -5; }
 echo "$fails check(s) failed"; [ $fails -eq 0 ]
