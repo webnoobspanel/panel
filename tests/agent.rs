@@ -32,6 +32,7 @@ fn the_agent_applies_what_the_panel_writes() {
     root.post("/domains/1/forwards", &[("local_part", "sales"), ("destination", "boss@example.org")]);
     let sftp = root.post("/domains/1/sftp", &[]);
     let sftp_password = between(&sftp.text, r#"id="sftp-secret">"#, "<").unwrap().to_string();
+    root.post("/domains/1/aliases", &[("name", "example.net")]);
     root.post("/domains/1/protected", &[("path", "shop/admin"), ("username", "bob"), ("password", "a good folder pass")]);
     root.post("/domains/2/delete", &[]);
 
@@ -87,7 +88,7 @@ fn the_agent_applies_what_the_panel_writes() {
     // The vhost passed the agent's line-by-line check and is installed byte for byte.
     let generated = fs::read_to_string(dir.join("generated/nginx/example.com.conf")).unwrap();
     assert_eq!(fs::read_to_string(dir.join("etc/nginx/webnoobs-example.com.conf")).expect(&agent_log), generated);
-    assert!(commands.contains("certbot certonly --webroot") && commands.contains("-d example.com -d www.example.com"), "{commands}");
+    assert!(commands.contains("certbot certonly --webroot") && commands.contains("-d example.com -d www.example.com -d example.net -d www.example.net --cert-name example.com"), "{commands}");
     assert!(fs::read_to_string(dir.join("etc/php/8.3/fpm/pool.d/webnoobs-example.com.conf")).unwrap().contains("listen = /run/php/php8.3-fpm-example.com.sock"));
 
     // Each site got its own Unix account, and the panel user can still reach the files.

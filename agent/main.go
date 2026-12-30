@@ -348,7 +348,6 @@ func validateVhost(name, root string, conf []byte) (php string, ssl bool, err er
 	allowed := map[string]bool{}
 	for _, l := range []string{
 		"server {", "}", "listen 80;", "listen [::]:80;", "return 503;",
-		"server_name " + name + " www." + name + ";",
 		"root " + root + ";",
 		"index index.php index.html;",
 		"access_log /var/log/nginx/wn-" + name + ".access.log;",
@@ -372,9 +371,27 @@ func validateVhost(name, root string, conf []byte) (php string, ssl bool, err er
 	} {
 		allowed[l] = true
 	}
+	serverName := ""
 	for i, line := range strings.Split(string(conf), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		// The site's own name and its www first, then the aliases; every server block has the same line.
+		if rest, ok := strings.CutPrefix(line, "server_name "+name+" www."+name); ok && strings.HasSuffix(rest, ";") {
+			aliases := strings.Fields(strings.TrimSuffix(rest, ";"))
+			seen, canonical := map[string]bool{name: true, "www." + name: true}, ""
+			for _, alias := range aliases {
+				if !validHostname(alias) || seen[alias] {
+					return "", false, fmt.Errorf("line %d: bad alias %q", i+1, alias)
+				}
+				seen[alias] = true
+				canonical += " " + alias
+			}
+			if serverName != "" && serverName != line || len(aliases) > 2*maxAliases || rest != canonical+";" {
+				return "", false, fmt.Errorf("line %d: unexpected server_name", i+1)
+			}
+			serverName = line
 			continue
 		}
 		if m := phpRe.FindStringSubmatch(line); m != nil {
@@ -395,6 +412,39 @@ func validateVhost(name, root string, conf []byte) (php string, ssl bool, err er
 		}
 	}
 	return php, ssl, nil
+}
+
+const maxAliases = 20
+
+var serverNameRe = regexp.MustCompile(`(?m)^\s*server_name ([a-z0-9. -]+);\r?$`)
+
+// vhostNames lists every name a vhost answers to: the site's own, its www, and its aliases.
+func vhostNames(conf []byte) []string {
+	if m := serverNameRe.FindSubmatch(conf); m != nil {
+		return strings.Fields(string(m[1]))
+	}
+	return nil
+}
+
+// certMatches reports whether the certificate is for exactly these names. More
+// names would do for visitors, but renewal fails once a removed alias no longer points here.
+func certMatches(file string, names []string) bool {
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		return false
+	}
+	block, _ := pem.Decode(raw)
+	if block == nil {
+		return true // not something we can read (a test stand-in); nginx -t judges it
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return true
+	}
+	have, want := slices.Clone(cert.DNSNames), slices.Clone(names)
+	slices.Sort(have)
+	slices.Sort(want)
+	return slices.Equal(have, want)
 }
 
 func (a *Agent) syncNginx() {
@@ -494,15 +544,29 @@ func (a *Agent) applyVhost(name string, conf []byte) error {
 		return nil
 	}
 
-	if ssl && !exists(filepath.Join(a.LEDir, "live", name, "fullchain.pem")) {
+	names := vhostNames(conf)
+	if certFile := filepath.Join(a.LEDir, "live", name, "fullchain.pem"); ssl && !certMatches(certFile, names) {
 		// The real vhost cannot load without its certificate, so serve the
-		// docroot over plain HTTP for the ACME challenge first.
-		boot := fmt.Sprintf("server {\n    listen 80;\n    listen [::]:80;\n    server_name %s www.%s;\n    root %s;\n}\n", name, name, a.docroot(name))
-		if err := install([]byte(boot)); err != nil {
-			return err
+		// docroot over plain HTTP for the ACME challenge first. If there is a
+		// certificate already (an alias came or went), the running vhost stays
+		// and only the names it does not serve yet are added for the challenge.
+		boot, missing := "", names
+		if exists(certFile) {
+			boot = string(old)
+			missing = slices.DeleteFunc(slices.Clone(names), func(n string) bool { return slices.Contains(vhostNames(old), n) })
 		}
-		run("", "systemctl", "reload", "nginx")
-		args := []string{"certonly", "--webroot", "-w", a.docroot(name), "-d", name, "-d", "www." + name, "-n", "--agree-tos", "--config-dir", a.LEDir}
+		if len(missing) > 0 {
+			boot += fmt.Sprintf("server {\n    listen 80;\n    listen [::]:80;\n    server_name %s;\n    root %s;\n}\n", strings.Join(missing, " "), a.docroot(name))
+			if err := install([]byte(boot)); err != nil {
+				return err
+			}
+			run("", "systemctl", "reload", "nginx")
+		}
+		args := []string{"certonly", "--webroot", "-w", a.docroot(name)}
+		for _, n := range names {
+			args = append(args, "-d", n)
+		}
+		args = append(args, "--cert-name", name, "--renew-with-new-domains", "-n", "--agree-tos", "--config-dir", a.LEDir)
 		if a.ACMEEmail != "" {
 			args = append(args, "-m", a.ACMEEmail)
 		} else {

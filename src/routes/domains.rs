@@ -5,7 +5,7 @@ use crate::html::{on, Html};
 use crate::http::Resp;
 use crate::provision::docroot;
 use crate::services::domains::{self, Domain};
-use crate::services::protect;
+use crate::services::{aliases, protect};
 use crate::session::User;
 use crate::sys::format_date;
 use crate::validate::Input;
@@ -191,6 +191,38 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
         sftp_buttons
     );
 
+    let (_, alias_list) = aliases::list(rq.cx, &rq.actor(), domain.id)?;
+    let alias_rows: Vec<Html> = alias_list
+        .iter()
+        .map(|a| {
+            let delete = (!locked).then(|| post_button(rq, &format!("{base}/aliases/{}/delete", a.id), "Remove", Btn { cls: "danger", confirm: "Remove this name? The site stops answering to it.", ..Btn::default() }));
+            html!(r#"<div class="line"><span class="mono" translate="no">{}</span><i class="lead"></i><span>{}</span></div>"#, a.name, delete)
+        })
+        .collect();
+    let alias_form = (!locked).then(|| {
+        html!(
+            r#"<form method="post" action="{}/aliases" class="form">
+          {}
+          <div class="grid-fields">
+            <label class="span-2">Domain name <input name="name" required maxlength="253" class="mono" placeholder="example.net" autocapitalize="none" spellcheck="false"></label>
+          </div>
+          <div class="actions"><button class="button primary" type="submit">Add name</button></div>
+        </form>"#,
+            base,
+            csrf_field(rq)
+        )
+    });
+    let alias_card = html!(
+        r#"<section class="card" id="aliases">
+        <div class="card-head"><h2>Additional names</h2></div>
+        <p class="muted">The same site under more domain names, each with and without www. Point their DNS at this server first: with HTTPS on, the certificate has to cover every name, and nothing changes until it does.</p>
+        {}
+        {}
+      </section>"#,
+        alias_rows,
+        alias_form
+    );
+
     let (_, folders) = protect::list(rq.cx, &rq.actor(), domain.id)?;
     let folder_rows: Vec<Html> = folders
         .iter()
@@ -218,13 +250,14 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
         )
     });
     let sftp = html!(
-        r#"{}
+        r#"{}{}
       <section class="card" id="protected">
         <div class="card-head"><h2>Password-protected folders</h2></div>
         <p class="muted">Visitors must sign in before they see anything in the folder. Protecting a folder again replaces its login.</p>
         {}
         {}
       </section>"#,
+        alias_card,
         sftp,
         folder_rows,
         folder_form
@@ -385,6 +418,18 @@ pub fn register(r: &mut Routes) {
             domain.id
         );
         rq.page("SFTP password", "domains", body)
+    });
+
+    post(r, "/domains/:id/aliases", |rq| {
+        let (domain, alias) = aliases::create(rq.cx, &rq.actor(), rq.id("id"), &rq.form)?;
+        rq.set_flash("ok", &format!("{} shows this site as soon as the server has applied it.", alias.name))?;
+        Ok(Resp::redirect(&format!("/domains/{}#aliases", domain.id)))
+    });
+
+    post(r, "/domains/:id/aliases/:aliasId/delete", |rq| {
+        aliases::remove(rq.cx, &rq.actor(), rq.id("id"), rq.id("aliasId"))?;
+        rq.set_flash("ok", "Name removed.")?;
+        Ok(Resp::redirect(&format!("/domains/{}#aliases", rq.id("id"))))
     });
 
     post(r, "/domains/:id/protected", |rq| {

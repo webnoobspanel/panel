@@ -1,10 +1,15 @@
 package main
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"math/big"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -117,7 +122,7 @@ func TestValidateVhost(t *testing.T) {
 	for file, want := range map[string]struct {
 		php string
 		ssl bool
-	}{"plain.conf": {"8.3", false}, "ssl.conf": {"8.2", true}, "force-https.conf": {"8.4", true}, "suspended.conf": {"", false}} {
+	}{"plain.conf": {"8.3", false}, "aliases.conf": {"8.3", false}, "ssl.conf": {"8.2", true}, "force-https.conf": {"8.4", true}, "suspended.conf": {"", false}} {
 		php, ssl, err := validateVhost("example.com", root, golden(t, file))
 		if err != nil || php != want.php || ssl != want.ssl {
 			t.Errorf("%s: php=%q ssl=%v err=%v", file, php, ssl, err)
@@ -128,6 +133,10 @@ func TestValidateVhost(t *testing.T) {
 		strings.Replace(plain, "index index.php index.html;", "include /etc/shadow;", 1),
 		strings.Replace(plain, root, "/", 1),
 		strings.Replace(plain, "www.example.com", "bank.example", 1),
+		strings.Replace(plain, "www.example.com;", "www.example.com example.net example.net;", 1),
+		strings.Replace(plain, "www.example.com;", "www.example.com example.net; include /etc/shadow;", 1),
+		strings.Replace(plain, "www.example.com;", "www.example.com *.example.net;", 1),
+		strings.Replace(string(golden(t, "ssl.conf")), "www.example.com;", "www.example.com example.net;", 1), // the HTTPS block would answer to other names
 		strings.Replace(plain, "php8.3-fpm-example.com.sock", "php8.3-fpm-other.com.sock", 1),
 		plain + "server { listen 80; server_name x.example; location / { proxy_pass http://127.0.0.1:1; } }\n",
 	} {
@@ -926,5 +935,51 @@ func TestProtect(t *testing.T) {
 		if f := job(string(rune('a'+i))+".json", bad); !exists(f+".failed") || len(*calls) != n {
 			t.Errorf("acted on %s", bad)
 		}
+	}
+}
+
+func TestAliasesGetIntoTheCertificate(t *testing.T) {
+	if got := vhostNames(golden(t, "aliases.conf")); strings.Join(got, " ") != "example.com www.example.com example.net www.example.net shop.example.org www.shop.example.org" {
+		t.Fatalf("names: %q", got)
+	}
+	// A real certificate for the site without aliases.
+	key, _ := rsa.GenerateKey(rand.Reader, 2048)
+	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{"www.example.com", "example.com"}}, &x509.Certificate{SerialNumber: big.NewInt(1)}, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, calls := setup(t, nil)
+	cert := filepath.Join(a.LEDir, "live", "example.com", "fullchain.pem")
+	put(t, cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	if !certMatches(cert, []string{"example.com", "www.example.com"}) || certMatches(cert, []string{"example.com", "www.example.com", "example.net"}) || certMatches(cert, []string{"example.com"}) {
+		t.Fatal("certMatches must want exactly the certificate's names")
+	}
+	ssl := string(golden(t, "ssl.conf"))
+	if err := a.applyVhost("example.com", []byte(ssl)); err != nil || ran(calls, "certbot") {
+		t.Fatalf("a matching certificate must not be requested again: %v %q", err, *calls)
+	}
+	// An alias is added: the running vhost stays up, the new names are served for the challenge, the certificate is replaced.
+	var during string
+	run0 := run
+	run = func(stdin, name string, args ...string) (string, error) {
+		if name == "certbot" {
+			b, _ := os.ReadFile(a.vhostFile("example.com"))
+			during = string(b)
+		}
+		return run0(stdin, name, args...)
+	}
+	defer func() { run = run0 }()
+	withAlias := strings.ReplaceAll(ssl, "www.example.com;", "www.example.com example.net www.example.net;")
+	if err := a.applyVhost("example.com", []byte(withAlias)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(during, ssl) || !strings.Contains(during, "    server_name example.net www.example.net;\n    root "+root+";\n") {
+		t.Errorf("vhost while certbot ran:\n%s", during)
+	}
+	if !ran(calls, "certbot certonly --webroot -w "+root+" -d example.com -d www.example.com -d example.net -d www.example.net --cert-name example.com --renew-with-new-domains") {
+		t.Errorf("ran %q", *calls)
+	}
+	if got, _ := os.ReadFile(a.vhostFile("example.com")); string(got) != withAlias {
+		t.Errorf("installed:\n%s", got)
 	}
 }

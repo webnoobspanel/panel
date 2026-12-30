@@ -46,8 +46,8 @@ grep -E '^(KeyTable|SigningTable|Socket) ' /src/README.md >> /etc/opendkim.conf
 # Let's Encrypt needs a public name. This stand-in issues a self-signed certificate where certbot would put the real one.
 cat > /usr/local/bin/certbot <<'S'
 #!/bin/sh
-while [ $# -gt 0 ]; do case "$1" in -d) [ -z "${d:-}" ] && d="$2";; --config-dir) c="$2";; esac; shift; done
-mkdir -p "${c:-/etc/letsencrypt}/live/$d" && cd "${c:-/etc/letsencrypt}/live/$d" && openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$d" -keyout privkey.pem -out fullchain.pem 2>/dev/null
+while [ $# -gt 0 ]; do case "$1" in -d) [ -z "${d:-}" ] && d="$2"; san="${san:+$san,}DNS:$2";; --config-dir) c="$2";; esac; shift; done
+mkdir -p "${c:-/etc/letsencrypt}/live/$d" && cd "${c:-/etc/letsencrypt}/live/$d" && openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$d" -addext "subjectAltName=$san" -keyout privkey.pem -out fullchain.pem 2>/dev/null
 S
 chmod 755 /usr/local/bin/certbot
 
@@ -193,6 +193,11 @@ if [ -f /panel ]; then
   check "panel: a folder protected there asks for the login typed there"    '[ "$(curl -sk -o /dev/null -w "%{http_code}" --resolve $D:443:127.0.0.1 https://$D/members/)" = 401 ] && [ "$(curl -sk -u "bob:a good folder pass" --resolve $D:443:127.0.0.1 https://$D/members/)" = members-only ]'
   check "panel: HTTPS is on after ticking the box"                          '[ "$(curl -sk --resolve $D:443:127.0.0.1 https://$D/)" = "from-panel $W" ]'
   agent
+  AID=$(api POST /domains/$ID/aliases '{"name":"shop-alias.example.org"}' | jq -r .data.id); agent; sleep 1   # nginx reloads in the background
+  san() { openssl x509 -in /etc/letsencrypt/live/$D/fullchain.pem -noout -ext subjectAltName; }
+  check "panel: an alias shows the same site, and the certificate covers it" '[ "$(curl -sk --resolve www.shop-alias.example.org:443:127.0.0.1 https://www.shop-alias.example.org/)" = "from-panel $W" ] && san | grep -q "DNS:www.shop-alias.example.org"'
+  api DELETE /domains/$ID/aliases/$AID >/dev/null; agent
+  check "panel: a removed alias leaves the vhost and the certificate"       '! grep -q shop-alias /etc/nginx/sites-enabled/webnoobs-$D.conf && ! san | grep -q shop-alias && [ "$(curl -sk --resolve $D:443:127.0.0.1 https://$D/)" = "from-panel $W" ]'
   check "panel: the site's access log arrives"                              'api GET /domains/$ID/logs | jq -r .data.access | grep -q "GET / "'
   check "panel: the dashboard data shows the agent and nginx as running"    '[ "$(api GET /server | jq -r .data.agent.services.nginx)" = active ]'
   api DELETE /domains/$ID >/dev/null; agent

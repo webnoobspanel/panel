@@ -22,7 +22,7 @@ cargo test                                                         # unit, end-t
 
 | Area | What you can do |
 |---|---|
-| Domains | Add/remove, PHP version (8.1–8.4), upload size and PHP memory limit per site, HTTPS + force-redirect, suspend (admin), per-customer domain limits. DNS is not managed here (see below) |
+| Domains | Add/remove, aliases (more names for one site), PHP version (8.1–8.4), upload size and PHP memory limit per site, HTTPS + force-redirect, suspend (admin), per-customer domain limits. DNS is not managed here (see below) |
 | Mail | Mailboxes with quotas, password reset, forwards, DKIM key per domain with the DNS records to add |
 | SFTP | Per-site SFTP login, password shown once, off by default |
 | Protected folders | A login in front of a folder or the whole site (HTTP basic auth) |

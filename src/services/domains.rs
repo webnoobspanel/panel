@@ -203,7 +203,7 @@ pub fn create(cx: Cx, actor: &Actor, input: &Input) -> Res<Domain> {
     if role != "admin" && count >= max_domains {
         return invalid(format!("This plan allows {max_domains} domains."));
     }
-    if db::exists(cx.db, "SELECT 1 FROM domains WHERE name = ?", [&name])? {
+    if super::aliases::taken(cx, &name)? {
         return http(409, "That domain is already on this server.");
     }
     // Until the agent has cleared out the previous site of that name, a new owner would inherit its files and backups.

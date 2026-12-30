@@ -10,7 +10,7 @@ use crate::db;
 use crate::error::{http, Error, Res};
 use crate::files::Entry;
 use crate::http::{client_ip, Match, Params, Req, Resp, Router};
-use crate::services::{backups, cron, forwards, protect, databases, domains, files, mailboxes, tokens, users, Actor};
+use crate::services::{aliases, backups, cron, forwards, protect, databases, domains, files, mailboxes, tokens, users, Actor};
 use crate::sys::{self, iso, now};
 use crate::validate::{self as v, Input};
 use crate::Cx;
@@ -159,6 +159,20 @@ pub fn routes() -> Router<ApiRoute> {
     def!("DELETE", "/domains/:id/cron/:jobId", "Delete a scheduled task.", false, |c| {
         let (domain, job) = cron::remove(c.cx, c.actor, c.id("id"), c.id("jobId"))?;
         ok(cron::serialize(&job, &domain))
+    });
+
+    // ---- aliases ----
+    def!("GET", "/domains/:id/aliases", "List the additional names of a site.", false, |c| {
+        let (domain, list) = aliases::list(c.cx, c.actor, c.id("id"))?;
+        ok(list.iter().map(|a| aliases::serialize(a, &domain)).collect())
+    });
+    def!("POST", "/domains/:id/aliases", "Show the site under one more name. Body: name (without www).", false, |c| {
+        let (domain, alias) = aliases::create(c.cx, c.actor, c.id("id"), &c.body)?;
+        created(aliases::serialize(&alias, &domain))
+    });
+    def!("DELETE", "/domains/:id/aliases/:aliasId", "Remove an additional name.", false, |c| {
+        let (domain, alias) = aliases::remove(c.cx, c.actor, c.id("id"), c.id("aliasId"))?;
+        ok(aliases::serialize(&alias, &domain))
     });
 
     // ---- password-protected folders ----

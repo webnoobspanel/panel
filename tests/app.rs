@@ -864,3 +864,36 @@ fn protected_folders_send_a_sealed_login_to_the_agent() {
     assert!(jobs[3].1.contains(r#""action":"delete""#) && jobs[3].1.contains(r#""path":"shop/admin""#) && jobs[3].1.contains(r#""password":null"#), "{}", jobs[3].1);
     assert_eq!(site.count("SELECT COUNT(*) FROM protected_dirs"), 1);
 }
+
+#[test]
+fn aliases_add_names_to_the_vhost_and_stay_unique_on_the_server() {
+    let site = site();
+    let id = with_alice_domain(&site);
+    let mut alice = site.login("alice");
+    let url = format!("/domains/{id}/aliases");
+    alice.get(&format!("/domains/{id}"));
+    alice.post(&url, &[("name", "Alice-Shop.net")]);
+    alice.post(&url, &[("name", "a-second-name.org")]);
+    let conf = site.generated("nginx").into_iter().find(|f| f.0 == "alice-shop.com.conf").unwrap().1;
+    assert!(conf.contains("server_name alice-shop.com www.alice-shop.com a-second-name.org www.a-second-name.org alice-shop.net www.alice-shop.net;"), "{conf}");
+    assert!(alice.get(&format!("/domains/{id}")).text.contains(">alice-shop.net<"));
+
+    // Refused: a name that is taken (as a site or as an alias), the site itself, www, and nonsense.
+    for name in ["alice-shop.net", "alice-shop.com", "www.other.com", "no spaces.com", "x.com; include /etc/passwd"] {
+        alice.post(&url, &[("name", name)]);
+    }
+    assert_eq!(site.count("SELECT COUNT(*) FROM domain_aliases"), 2);
+
+    // Nobody can add an alias as a site of their own, or touch someone else's aliases.
+    let mut mallory = site.login("mallory");
+    mallory.get("/domains");
+    mallory.post("/domains", &[("name", "alice-shop.net"), ("php_version", "8.3")]);
+    assert_eq!(site.count("SELECT COUNT(*) FROM domains WHERE name = 'alice-shop.net'"), 0);
+    mallory.post(&url, &[("name", "mallory.net")]);
+    mallory.post(&format!("{url}/1/delete"), &[]);
+    assert_eq!(site.count("SELECT COUNT(*) FROM domain_aliases"), 2);
+
+    alice.post(&format!("{url}/1/delete"), &[]);
+    let conf = site.generated("nginx").into_iter().find(|f| f.0 == "alice-shop.com.conf").unwrap().1;
+    assert!(conf.contains("server_name alice-shop.com www.alice-shop.com a-second-name.org www.a-second-name.org;"), "{conf}");
+}

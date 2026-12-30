@@ -59,9 +59,13 @@ fn other_validators() {
 }
 
 fn vhost_config(name: &str, php: &str, ssl: bool, force: bool, suspended: bool) -> Result<String, Error> {
+    vhost_with_aliases(name, php, ssl, force, suspended, &[])
+}
+
+fn vhost_with_aliases(name: &str, php: &str, ssl: bool, force: bool, suspended: bool, aliases: &[String]) -> Result<String, Error> {
     let mut cfg = Config::for_dir(std::path::Path::new("unused"));
     cfg.vhosts_root = "/var/www/vhosts".into();
-    let conf = nginx_config(&cfg, &Vhost { name, php_version: php, ssl_enabled: ssl, force_https: force, suspended, upload_mb: 32, php_memory_mb: 256 })?;
+    let conf = nginx_config(&cfg, &Vhost { name, php_version: php, ssl_enabled: ssl, force_https: force, suspended, upload_mb: 32, php_memory_mb: 256, aliases })?;
     // Path separators differ when the tests run on Windows.
     Ok(conf.replace("vhosts\\example.com\\httpdocs", "vhosts/example.com/httpdocs"))
 }
@@ -75,6 +79,12 @@ fn nginx_config_matches_what_the_agent_accepts() {
         let golden = fs::read_to_string(format!("agent/testdata/{file}")).unwrap().replace("\r\n", "\n");
         assert_eq!(vhost_config("example.com", php, ssl, force, suspended).unwrap(), golden, "{file}");
     }
+    let aliases = ["example.net".to_string(), "shop.example.org".to_string()];
+    let golden = fs::read_to_string("agent/testdata/aliases.conf").unwrap().replace("\r\n", "\n");
+    assert_eq!(vhost_with_aliases("example.com", "8.3", false, false, false, &aliases).unwrap(), golden);
+    // Both server blocks of an HTTPS site answer to the aliases, and a bad name never reaches the file.
+    assert_eq!(vhost_with_aliases("example.com", "8.3", true, false, false, &aliases).unwrap().matches("www.example.com example.net www.example.net shop.example.org www.shop.example.org;").count(), 2);
+    assert!(vhost_with_aliases("example.com", "8.3", false, false, false, &["x.com; include /etc/passwd".to_string()]).is_err());
 }
 
 #[test]
