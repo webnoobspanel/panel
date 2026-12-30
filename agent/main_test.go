@@ -635,3 +635,50 @@ func TestDKIM(t *testing.T) {
 		t.Error("the key changed, or the record was not rebuilt from it")
 	}
 }
+
+func TestForwards(t *testing.T) {
+	a, calls := setup(t, nil)
+	a.bad = map[string]string{}
+	list := filepath.Join(a.Generated, "forwards", "example.com.json")
+	table := filepath.Join(a.MailDir, "forwards")
+	put(t, filepath.Join(a.Generated, "nginx", "example.com.conf"), golden(t, "plain.conf"))
+	put(t, filepath.Join(a.MailDir, "mailboxes"), []byte("info@example.com example.com/info/\n"))
+	put(t, list, []byte(`{"forwards":[{"from":"sales","to":"a@other.org"},{"from":"info","to":"b@other.org"},{"from":"sales","to":"c+x@other.org"}]}`))
+	put(t, filepath.Join(a.Generated, "forwards", "ghost.com.json"), []byte(`{"forwards":[{"from":"x","to":"a@other.org"}]}`))
+	a.syncForwards()
+	got, _ := os.ReadFile(table)
+	// info is a mailbox, so it keeps a copy.
+	if want := "info@example.com info@example.com, b@other.org\nsales@example.com a@other.org, c+x@other.org\n"; string(got) != want {
+		t.Fatalf("alias table:\n%s\nwant:\n%s", got, want)
+	}
+	domains, _ := os.ReadFile(filepath.Join(a.MailDir, "forward-domains"))
+	if string(domains) != "example.com OK\n" || !ran(calls, "postmap "+table) {
+		t.Errorf("domains %q; ran %q", domains, *calls)
+	}
+	n := len(*calls)
+	a.syncForwards()
+	if len(*calls) != n {
+		t.Error("postmap ran again although nothing changed")
+	}
+
+	// Anything that could add a line or another recipient list empties the domain's forwards.
+	for _, bad := range []string{
+		`{"forwards":[{"from":"x","to":"a@other.org\nroot@example.com b@evil.org"}]}`,
+		`{"forwards":[{"from":"x y","to":"a@other.org"}]}`,
+		`{"forwards":[{"from":"x","to":"a@other.org, b@evil.org"}]}`,
+		`{"forwards":[{"from":"x","to":"|/bin/sh"}]}`,
+		`{"forwards":[]}`,
+		`not json`,
+	} {
+		put(t, list, []byte(bad))
+		a.syncForwards()
+		if got, _ := os.ReadFile(table); len(got) != 0 {
+			t.Errorf("%s gave %q", bad, got)
+		}
+	}
+	os.Remove(list)
+	a.syncForwards()
+	if got, _ := os.ReadFile(table); len(got) != 0 {
+		t.Errorf("forwards survived their list: %q", got)
+	}
+}

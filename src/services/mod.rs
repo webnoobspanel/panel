@@ -5,6 +5,7 @@ pub mod cron;
 pub mod databases;
 pub mod domains;
 pub mod files;
+pub mod forwards;
 pub mod mailboxes;
 pub mod tokens;
 pub mod users;

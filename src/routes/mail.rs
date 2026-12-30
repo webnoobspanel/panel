@@ -2,7 +2,7 @@ use super::domains::{domain_head, locked};
 use super::{get, post, Routes};
 use crate::html::Html;
 use crate::http::Resp;
-use crate::services::{domains, mailboxes};
+use crate::services::{domains, forwards, mailboxes};
 use crate::sys::format_date;
 use crate::validate::Input;
 use crate::views::{csrf_field, post_button, Btn};
@@ -91,6 +91,34 @@ pub fn register(r: &mut Routes) {
             )
         });
 
+        let (_, list) = forwards::list(rq.cx, &rq.actor(), domain.id)?;
+        let forward_rows: Vec<Html> = list
+            .iter()
+            .map(|f| {
+                let delete = (!locked).then(|| post_button(rq, &format!("/domains/{}/forwards/{}/delete", domain.id, f.id), "Delete", Btn { cls: "danger", confirm: "Delete this forward?", ..Btn::default() }));
+                html!(r#"<div class="line"><span class="mono">{}@{} → {}</span><i class="lead"></i><span>{}</span></div>"#, f.local_part, domain.name, f.destination, delete)
+            })
+            .collect();
+        let forward_form = (!locked).then(|| {
+            html!(
+                r#"<form method="post" action="/domains/{}/forwards" class="form">
+          {}
+          <div class="grid-fields">
+            <label>Address
+              <span class="affix"><input name="local_part" required maxlength="64" class="mono" placeholder="info" autocapitalize="none" spellcheck="false"><span class="mono">@{}</span></span>
+            </label>
+            <label class="span-2">Forward to
+              <input type="email" name="destination" required maxlength="254" class="mono" placeholder="you@example.org" autocapitalize="none" spellcheck="false">
+            </label>
+          </div>
+          <div class="actions"><button class="button primary" type="submit">Add forward</button></div>
+        </form>"#,
+                domain.id,
+                csrf_field(rq),
+                domain.name
+            )
+        });
+
         let body = html!(
             r#"
       {}
@@ -100,6 +128,13 @@ pub fn register(r: &mut Routes) {
       </section>
 
       {}
+
+      <section class="card">
+        <div class="card-head"><h2>Forwards</h2></div>
+        <p class="muted">Pass mail for an address on to another one. If the address is also a mailbox, the mailbox keeps a copy.</p>
+        {}
+        {}
+      </section>
 
       <section class="card">
         <div class="card-head"><h2>DNS records for mail</h2></div>
@@ -118,6 +153,8 @@ pub fn register(r: &mut Routes) {
             domain.name,
             table,
             new_form,
+            forward_rows,
+            forward_form,
             rq.cx.app.cfg.server_ip,
             domain.name,
             match domains::dkim_record(rq.cx, &domain) {
@@ -132,6 +169,18 @@ pub fn register(r: &mut Routes) {
         let (domain, mailbox) = mailboxes::create(rq.cx, &rq.actor(), rq.id("id"), &rq.form)?;
         rq.set_flash("ok", &format!("{}@{} is ready.", mailbox.local_part, domain.name))?;
         Ok(Resp::redirect(&format!("/domains/{}/mail", domain.id)))
+    });
+
+    post(r, "/domains/:id/forwards", |rq| {
+        let (domain, forward) = forwards::create(rq.cx, &rq.actor(), rq.id("id"), &rq.form)?;
+        rq.set_flash("ok", &format!("Mail for {}@{} is now forwarded.", forward.local_part, domain.name))?;
+        Ok(Resp::redirect(&format!("/domains/{}/mail", domain.id)))
+    });
+
+    post(r, "/domains/:id/forwards/:forwardId/delete", |rq| {
+        forwards::remove(rq.cx, &rq.actor(), rq.id("id"), rq.id("forwardId"))?;
+        rq.set_flash("ok", "Forward deleted.")?;
+        Ok(Resp::redirect(&format!("/domains/{}/mail", rq.id("id"))))
     });
 
     post(r, "/domains/:id/mail/:boxId/password", |rq| {

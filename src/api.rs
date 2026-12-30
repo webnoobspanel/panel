@@ -10,7 +10,7 @@ use crate::db;
 use crate::error::{http, Error, Res};
 use crate::files::Entry;
 use crate::http::{client_ip, Match, Params, Req, Resp, Router};
-use crate::services::{backups, cron, databases, domains, files, mailboxes, tokens, users, Actor};
+use crate::services::{backups, cron, forwards, databases, domains, files, mailboxes, tokens, users, Actor};
 use crate::sys::{self, iso, now};
 use crate::validate::{self as v, Input};
 use crate::Cx;
@@ -158,6 +158,20 @@ pub fn routes() -> Router<ApiRoute> {
     def!("DELETE", "/domains/:id/cron/:jobId", "Delete a scheduled task.", false, |c| {
         let (domain, job) = cron::remove(c.cx, c.actor, c.id("id"), c.id("jobId"))?;
         ok(cron::serialize(&job, &domain))
+    });
+
+    // ---- mail forwards ----
+    def!("GET", "/domains/:id/forwards", "List the mail forwards of a domain.", false, |c| {
+        let (domain, list) = forwards::list(c.cx, c.actor, c.id("id"))?;
+        ok(list.iter().map(|f| forwards::serialize(f, &domain)).collect())
+    });
+    def!("POST", "/domains/:id/forwards", "Forward mail. Body: local_part (the address on this domain), destination (an email address).", false, |c| {
+        let (domain, forward) = forwards::create(c.cx, c.actor, c.id("id"), &c.body)?;
+        created(forwards::serialize(&forward, &domain))
+    });
+    def!("DELETE", "/domains/:id/forwards/:forwardId", "Delete a mail forward.", false, |c| {
+        let (domain, forward) = forwards::remove(c.cx, c.actor, c.id("id"), c.id("forwardId"))?;
+        ok(forwards::serialize(&forward, &domain))
     });
 
     // ---- SFTP ----

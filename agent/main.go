@@ -90,6 +90,7 @@ func (a *Agent) Pass() {
 	a.syncCron()
 	a.jobs("databases", a.databaseJob)
 	a.jobs("mail", a.mailJob)
+	a.syncForwards()
 	a.syncDKIM()
 	a.jobs("restore", a.restoreJob)
 	a.jobs("sftp", a.sftpJob)
@@ -823,6 +824,98 @@ func (a *Agent) syncCron() {
 	}
 }
 
+// ---- mail forwards ----------------------------------------------------------
+
+var forwardToRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._+-]{0,63}@([a-z0-9.-]{4,253})$`)
+
+// forwardLines turns one domain's list into Postfix virtual alias lines. An
+// address that is also a mailbox keeps receiving its own mail.
+func forwardLines(domain string, raw []byte, isMailbox func(string) bool) (string, error) {
+	var list struct {
+		Forwards []struct{ From, To string }
+	}
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return "", err
+	}
+	if len(list.Forwards) == 0 || len(list.Forwards) > 100 {
+		return "", errors.New("between 1 and 100 forwards expected")
+	}
+	to := map[string][]string{}
+	for _, f := range list.Forwards {
+		m := forwardToRe.FindStringSubmatch(f.To)
+		if !localRe.MatchString(f.From) || m == nil || !validHostname(m[1]) {
+			return "", fmt.Errorf("bad forward %q -> %q", f.From, f.To)
+		}
+		to[f.From] = append(to[f.From], f.To)
+	}
+	locals := make([]string, 0, len(to))
+	for local := range to {
+		locals = append(locals, local)
+	}
+	sort.Strings(locals)
+	out := ""
+	for _, local := range locals {
+		addr := local + "@" + domain
+		if isMailbox(addr) {
+			to[local] = append([]string{addr}, to[local]...)
+		}
+		out += addr + " " + strings.Join(to[local], ", ") + "\n"
+	}
+	return out, nil
+}
+
+// syncForwards rebuilds the alias table from generated/forwards/<domain>.json.
+// A list that is missing, invalid or for a site that does not exist forwards nothing.
+func (a *Agent) syncForwards() {
+	boxes, _ := os.ReadFile(filepath.Join(a.MailDir, "mailboxes"))
+	isMailbox := func(addr string) bool { return strings.Contains("\n"+string(boxes), "\n"+addr+" ") }
+	aliases, domains := "", ""
+	files, _ := filepath.Glob(filepath.Join(a.Generated, "forwards", "*.json"))
+	sort.Strings(files)
+	for _, f := range files {
+		name := strings.TrimSuffix(filepath.Base(f), ".json")
+		if !validHostname(name) || !exists(filepath.Join(a.Generated, "nginx", name+".conf")) {
+			continue
+		}
+		raw, err := readInput(f)
+		if err != nil {
+			continue
+		}
+		lines, err := forwardLines(name, raw, isMailbox)
+		if err != nil {
+			if !a.failedOnce(f, raw) {
+				log.Printf("forwards: %s: %v", name, err)
+			}
+			continue
+		}
+		delete(a.bad, f)
+		aliases += lines
+		domains += name + " OK\n"
+	}
+	changed := false
+	for file, content := range map[string]string{"forwards": aliases, "forward-domains": domains} {
+		file = filepath.Join(a.MailDir, file)
+		if old, err := os.ReadFile(file); (err == nil && string(old) == content) || (err != nil && content == "") {
+			continue
+		}
+		if err := writeAtomic(file, []byte(content), 0o644); err != nil {
+			log.Printf("forwards: %v", err)
+			return
+		}
+		changed = true
+	}
+	if !changed {
+		return
+	}
+	for _, m := range []string{"forwards", "forward-domains"} {
+		if _, err := run("", "postmap", filepath.Join(a.MailDir, m)); err != nil {
+			log.Printf("forwards: %v", err)
+			return
+		}
+	}
+	log.Printf("forwards: %d address(es)", strings.Count(aliases, "\n"))
+}
+
 // ---- backups --------------------------------------------------------------
 
 // backup runs once a day, after 03:00: one archive per site and one dump of
@@ -997,7 +1090,7 @@ func (a *Agent) pluginJobs() {
 	for _, d := range dirs {
 		kind := d.Name()
 		switch kind {
-		case "nginx", "databases", "mail", "removed", "cron", "restore", "sftp":
+		case "nginx", "databases", "mail", "removed", "cron", "restore", "sftp", "forwards":
 			continue
 		}
 		if !d.IsDir() || !kindRe.MatchString(kind) || !exists(filepath.Join(a.Plugins, kind)) {

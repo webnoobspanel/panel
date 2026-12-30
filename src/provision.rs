@@ -217,6 +217,17 @@ pub fn write_restore_job(cx: Cx, domain: &str, day: &str) -> Res<()> {
     write_job(cx, "restore", &name, json!({ "domain": name, "day": day, "at": iso(now()) }))
 }
 
+/// The complete list of a domain's mail forwards as (local part, destination). An empty list removes the file.
+pub fn write_forwards(cx: Cx, domain: &str, forwards: &[(String, String)]) -> Res<()> {
+    let name = hostname(domain)?;
+    let file = cx.app.cfg.generated_dir.join("forwards").join(format!("{name}.json"));
+    if forwards.is_empty() {
+        return remove_if_there(&file);
+    }
+    let list: Vec<_> = forwards.iter().map(|(from, to)| json!({ "from": from, "to": to })).collect();
+    write_atomic(&file, &format!("{}\n", json!({ "forwards": list })))
+}
+
 /// Sets the SFTP password of the site's account (sealed), or with None turns SFTP off.
 pub fn write_sftp_job(cx: Cx, domain: &str, password: Option<&str>) -> Res<()> {
     let name = hostname(domain)?;
@@ -229,6 +240,7 @@ pub fn remove_domain_config(cx: Cx, domain: &str) -> Res<()> {
     let generated = &cx.app.cfg.generated_dir;
     remove_if_there(&generated.join("nginx").join(format!("{name}.conf")))?;
     remove_if_there(&generated.join("cron").join(format!("{name}.json")))?;
+    remove_if_there(&generated.join("forwards").join(format!("{name}.json")))?;
     // Web content is kept on purpose: the agent archives it before deleting.
     let marker = json!({ "domain": name, "removedAt": iso(now()) });
     write_atomic(&generated.join("removed").join(format!("{name}.json")), &format!("{marker}\n"))

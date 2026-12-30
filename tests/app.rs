@@ -625,3 +625,37 @@ fn the_mail_page_shows_the_dkim_record_the_agent_published() {
     let page = alice.get(&url).text;
     assert!(!page.contains("alert(1)") && page.contains("Appears here a minute after"));
 }
+
+#[test]
+fn mail_forwards_are_published_as_one_list_per_domain() {
+    let site = site();
+    let id = with_alice_domain(&site);
+    let mut alice = site.login("alice");
+    let url = format!("/domains/{id}/forwards");
+    alice.get(&format!("/domains/{id}/mail"));
+    alice.post(&url, &[("local_part", "info"), ("destination", "Alice@Example.org")]);
+    alice.post(&url, &[("local_part", "info"), ("destination", "bob+shop@example.org")]);
+    let list = site.generated("forwards");
+    assert_eq!(list[0].0, "alice-shop.com.json");
+    assert_eq!(list[0].1.trim(), r#"{"forwards":[{"from":"info","to":"alice@example.org"},{"from":"info","to":"bob+shop@example.org"}]}"#);
+    assert!(alice.get(&format!("/domains/{id}/mail")).text.contains("info@alice-shop.com → alice@example.org"));
+
+    // Refused: a loop, a duplicate, and anything that is not one plain address.
+    for to in ["info@alice-shop.com", "alice@example.org", "a@example.org, b@example.org", "a b@example.org", "|sh@example.org", "nope"] {
+        alice.post(&url, &[("local_part", "info"), ("destination", to)]);
+    }
+    assert_eq!(site.count("SELECT COUNT(*) FROM mail_forwards"), 2);
+
+    // Someone else's domain: nothing happens, and ids do not cross domains.
+    let mut mallory = site.login("mallory");
+    mallory.get("/dashboard");
+    mallory.post(&url, &[("local_part", "info"), ("destination", "mallory@example.org")]);
+    mallory.post(&format!("{url}/1/delete"), &[]);
+    let other: i64 = mallory.post("/domains", &[("name", "mallory.com"), ("php_version", "8.3")]).location().rsplit('/').next().unwrap().parse().unwrap();
+    mallory.post(&format!("/domains/{other}/forwards/1/delete"), &[]);
+    assert_eq!(site.count("SELECT COUNT(*) FROM mail_forwards"), 2);
+
+    alice.post(&format!("{url}/1/delete"), &[]);
+    alice.post(&format!("{url}/2/delete"), &[]);
+    assert!(site.generated("forwards").is_empty());
+}

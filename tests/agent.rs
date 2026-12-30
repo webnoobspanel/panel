@@ -29,6 +29,7 @@ fn the_agent_applies_what_the_panel_writes() {
     root.get("/databases");
     let created = root.post("/databases", &[("name", "shop")]);
     let db_password = between(&created.text, r#"id="db-secret">"#, "<").unwrap().to_string();
+    root.post("/domains/1/forwards", &[("local_part", "sales"), ("destination", "boss@example.org")]);
     let sftp = root.post("/domains/1/sftp", &[]);
     let sftp_password = between(&sftp.text, r#"id="sftp-secret">"#, "<").unwrap().to_string();
     root.post("/domains/2/delete", &[]);
@@ -106,6 +107,9 @@ fn the_agent_applies_what_the_panel_writes() {
     // Every 2048-bit RSA key starts with the same 24 characters, none of which the page escapes.
     assert!(dkim.starts_with("v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEF") && root.get("/domains/1/mail").text.contains("MIIBIjANBgkqhkiG9w0BAQEF"), "{dkim}");
     assert!(fs::read_to_string(dir.join("mail/dkim.signingtable")).unwrap().contains("*@example.com wn._domainkey.example.com"));
+
+    // The forward is in the alias table.
+    assert_eq!(fs::read_to_string(dir.join("mail/forwards")).expect(&agent_log), "sales@example.com boss@example.org\n");
 
     // The scheduled task runs as that account, in the site's web root.
     let tab = fs::read_to_string(dir.join("etc/cron.d").join(user)).expect(&agent_log);
