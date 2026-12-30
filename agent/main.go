@@ -363,11 +363,14 @@ func siteUser(name string) string {
 // to be restarted to pick up a new group. Needs the acl package.
 func (a *Agent) ensureSiteUser(name string) (string, error) {
 	user, site := siteUser(name), a.Vhosts+"/"+name
-	if _, err := run("", "id", "-u", user); err != nil {
-		if _, err := run("", "useradd", "--system", "--user-group", "--no-create-home", "--home-dir", site, "--shell", "/usr/sbin/nologin", user); err != nil {
-			return "", err
-		}
+	if _, err := run("", "id", "-u", user); err == nil {
+		return user, nil
 	}
+	if _, err := run("", "useradd", "--system", "--user-group", "--no-create-home", "--home-dir", site, "--shell", "/usr/sbin/nologin", user); err != nil {
+		return "", err
+	}
+	// Ownership is handed over once, while the folder holds only what the panel
+	// put there. Root never walks a tree again that a customer can fill.
 	acl := "u:" + a.PanelUser + ":rwX,u:" + a.WebUser + ":rX"
 	for _, c := range [][]string{
 		// -h / -P: never follow a symlink a customer placed in their site.
@@ -377,6 +380,7 @@ func (a *Agent) ensureSiteUser(name string) (string, error) {
 		{"setfacl", "-RP", "-d", "-m", acl + ",u:" + user + ":rwX", site},
 	} {
 		if _, err := run("", c[0], c[1:]...); err != nil {
+			run("", "userdel", user) // so the next pass starts over instead of leaving a half set-up site
 			return "", err
 		}
 	}

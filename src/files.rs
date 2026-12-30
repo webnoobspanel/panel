@@ -69,7 +69,9 @@ fn dir_builder() -> fs::DirBuilder {
     #[allow(unused_mut)]
     let mut b = fs::DirBuilder::new();
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o750);
+    // Group-writable on purpose: inside a site these bits are the ACL mask, and the site's own account
+    // (PHP) gets its access through an ACL. Without ACLs the group is only the panel's own.
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o770);
     b
 }
 
@@ -83,7 +85,7 @@ fn open_options() -> fs::OpenOptions {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        o.custom_flags(libc::O_NOFOLLOW).mode(0o640);
+        o.custom_flags(libc::O_NOFOLLOW).mode(0o660); // see dir_builder
     }
     o
 }

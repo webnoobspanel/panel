@@ -382,11 +382,14 @@ func TestSiteUser(t *testing.T) {
 }
 
 func TestSiteUserFailureKeepsTheVhostOut(t *testing.T) {
-	a, _ := setup(t, map[string]error{"chown": errors.New("boom")})
+	a, calls := setup(t, map[string]error{"id -u": errors.New("no such user"), "chown": errors.New("boom")})
 	put(t, filepath.Join(a.Generated, "nginx", "example.com.conf"), golden(t, "plain.conf"))
 	a.Pass()
 	if exists(a.vhostFile("example.com")) {
 		t.Error("vhost installed although the site user could not be set up")
+	}
+	if !ran(calls, "userdel "+siteUser("example.com")) {
+		t.Error("the half set-up account was not removed")
 	}
 }
 
