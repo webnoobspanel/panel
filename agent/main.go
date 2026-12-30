@@ -32,6 +32,7 @@ type Agent struct {
 	Generated, Vhosts, KeyFile, NginxDir, PHPDir, LEDir, Archive, Plugins, MailDir, ACMEEmail, WebUser, PanelUser, CronDir, BackupDir, StatusDir, DKIMUser string
 	BackupKeep                                                                                                                                             int
 
+	healthAt time.Time
 	bad      map[string]string // input path -> content that already failed, so a broken file is logged once
 	badSince time.Time
 }
@@ -97,6 +98,36 @@ func (a *Agent) Pass() {
 	a.removed()
 	a.pluginJobs()
 	a.backup(time.Now())
+	a.health(time.Now())
+}
+
+// health tells the panel once a minute that the agent is alive and which of
+// the services it depends on are running, for the admin's dashboard.
+func (a *Agent) health(now time.Time) {
+	if now.Sub(a.healthAt) < time.Minute {
+		return
+	}
+	a.healthAt = now
+	names := []string{"nginx", "mariadb", "postfix", "dovecot", "opendkim", "cron", "ssh"}
+	versions, _ := os.ReadDir(a.PHPDir)
+	for _, v := range versions {
+		if exists(filepath.Join(a.PHPDir, v.Name(), "fpm", "pool.d")) {
+			names = append(names, "php"+v.Name()+"-fpm")
+		}
+	}
+	services := map[string]string{}
+	for _, name := range names {
+		out, _ := run("", "systemctl", "is-active", name) // exits non-zero for anything but "active"; the word is what counts
+		state, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
+		if state == "" {
+			state = "unknown"
+		}
+		services[name] = state
+	}
+	raw, _ := json.Marshal(map[string]any{"at": now.Unix(), "services": services})
+	if err := writeAtomic(filepath.Join(a.StatusDir, "server.json"), raw, 0o644); err != nil {
+		log.Printf("status: %v", err)
+	}
 }
 
 // ---- validation -----------------------------------------------------------

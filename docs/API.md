@@ -81,7 +81,7 @@ Email the customer the temporary password (they must change it at first sign-in)
 | POST | `/databases/:id/backups/restore` | `day` (`YYYY-MM-DD`). Replaces the tables in the dump |
 | GET | `/domains/:id/backups` | Days a nightly backup of the site's files exists for |
 | POST | `/domains/:id/backups/restore` | `day` (`YYYY-MM-DD`). Files only; databases and mail stay |
-| GET | `/server` | admin. Uptime, load, memory, panel version |
+| GET | `/server` | admin. Uptime, load, memory, panel version, and `agent` (`seen_at`, `services`; `null` if it never reported) |
 | GET, POST | `/users` | admin. POST: `username`, `email`, `role?`, `max_domains?`, `password?` |
 | GET, PATCH, DELETE | `/users/:id` | admin. PATCH: `email`, `max_domains` |
 | POST | `/users/:id/suspend`, `/unsuspend`, `/reset-password`, `/unlock` | admin |

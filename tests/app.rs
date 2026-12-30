@@ -743,3 +743,27 @@ fn files_can_be_uploaded_and_downloaded_byte_for_byte() {
     assert!(!root.join("evil.php").exists() && !root.join("nocsrf.txt").exists() && !site.dir.join("vhosts/x.txt").exists());
     assert_eq!(fs::read_dir(&root).unwrap().count(), 2, "only index.html and img/");
 }
+
+#[test]
+fn admins_see_whether_the_agent_is_alive_and_which_services_run() {
+    let site = site();
+    site.user("root", "admin");
+    site.user("alice", "customer");
+    let mut root = site.login("root");
+    assert!(root.get("/").text.contains("The agent has never reported."));
+
+    let report = |at: i64| fs::write(site.dir.join("status/server.json"), format!(r#"{{"at":{at},"services":{{"nginx":"active","postfix":"failed","<b>":"active","x":"<i>"}}}}"#)).unwrap();
+    fs::create_dir_all(site.dir.join("status")).unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    report(now);
+    let page = root.get("/").text;
+    assert!(page.contains("nginx · active") && page.contains("postfix · failed") && !page.contains("<b>") && !page.contains("<i>"));
+    assert!(!page.contains("The agent"));
+
+    report(now - 600);
+    assert!(root.get("/").text.contains("The agent stopped reporting."));
+
+    // None of this is a customer's business.
+    let page = site.login("alice").get("/").text;
+    assert!(!page.contains("The agent") && !page.contains("nginx · active"));
+}

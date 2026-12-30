@@ -57,6 +57,12 @@ func setup(t *testing.T, fail map[string]error) (*Agent, *[]string) {
 				return "", err
 			}
 		}
+		if name == "systemctl" && len(args) == 2 && args[0] == "is-active" {
+			if args[1] == "postfix" {
+				return "failed\n", errors.New("exit status 3")
+			}
+			return "active\n", nil
+		}
 		if name == "stat" {
 			return statOwner, nil
 		}
@@ -746,5 +752,25 @@ func TestDeletedThingsLoseTheirBackups(t *testing.T) {
 	put(t, filepath.Join(a.Generated, "nginx", "example.com.conf"), golden(t, "plain.conf"))
 	if a.restoreJob([]byte(`{"domain":"example.com","day":"2026-01-03"}`)) == nil || a.restoreJob([]byte(`{"database":"alice_shop","day":"2026-01-03"}`)) == nil {
 		t.Error("restored a backup of something that was deleted")
+	}
+}
+
+func TestHealth(t *testing.T) {
+	a, calls := setup(t, nil)
+	os.MkdirAll(filepath.Join(a.PHPDir, "8.3", "fpm", "pool.d"), 0o755)
+	now := time.Unix(1767135600, 0)
+	a.health(now)
+	raw, _ := os.ReadFile(filepath.Join(a.StatusDir, "server.json"))
+	var got struct {
+		At       int64
+		Services map[string]string
+	}
+	if json.Unmarshal(raw, &got) != nil || got.At != 1767135600 || got.Services["nginx"] != "active" || got.Services["postfix"] != "failed" || got.Services["php8.3-fpm"] != "active" {
+		t.Fatalf("report: %s", raw)
+	}
+	n := len(*calls)
+	a.health(now.Add(30 * time.Second))
+	if len(*calls) != n {
+		t.Error("asked systemd again within the minute")
 	}
 }

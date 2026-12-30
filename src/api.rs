@@ -98,6 +98,7 @@ pub fn routes() -> Router<ApiRoute> {
             "load": sys::load(),
             "memory": { "total": memory.map(|m| m.0), "free": memory.map(|m| m.1) },
             "panel": env!("CARGO_PKG_VERSION"),
+            "agent": crate::services::agent_health(&c.cx.app.cfg).map(|(at, services)| json!({ "seen_at": sys::iso(at), "services": services.into_iter().collect::<std::collections::BTreeMap<_, _>>() })),
             "schema_version": db::schema_version(),
             "php_versions": PHP_VERSIONS,
         }))

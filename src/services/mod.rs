@@ -5,6 +5,20 @@ pub mod cron;
 pub mod databases;
 pub mod domains;
 pub mod files;
+
+/// What the agent last said about itself: (when, in ms; services with their systemd state), sorted by name.
+/// None if it never reported. Only well-formed names and states are passed on.
+pub fn agent_health(cfg: &crate::config::Config) -> Option<(i64, Vec<(String, String)>)> {
+    let raw = std::fs::read_to_string(cfg.status_dir.join("server.json")).ok()?;
+    let report: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let plain = |s: &str, extra: &str, max: usize| (1..=max).contains(&s.len()) && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || extra.contains(c));
+    let mut services: Vec<(String, String)> = report["services"]
+        .as_object()
+        .map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).filter(|(k, v)| plain(k, ".-", 40) && plain(v, "", 20)).take(40).collect())
+        .unwrap_or_default();
+    services.sort();
+    Some((report["at"].as_i64()?.checked_mul(1000)?, services))
+}
 pub mod forwards;
 pub mod mailboxes;
 pub mod tokens;

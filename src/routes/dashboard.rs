@@ -44,6 +44,27 @@ pub fn register(r: &mut Routes) {
             )
         });
 
+        // Admins see whether the agent is alive: without it nothing the panel writes reaches the server.
+        let (mut agent_notice, mut services_card) = (None, None);
+        if user.is_admin {
+            let health = crate::services::agent_health(&cx.app.cfg);
+            match &health {
+                Some((at, _)) if now() - at < 3 * 60_000 => {}
+                Some((at, _)) => agent_notice = Some(html!(r#"<div class="notice"><div><strong>The agent stopped reporting.</strong> Last sign of life: {}. Changes made in the panel are not applied to the server until it runs again.</div></div>"#, time_ago(*at))),
+                None => agent_notice = Some(html!(r#"<div class="notice"><div><strong>The agent has never reported.</strong> Changes made in the panel are not applied to the server until it runs.</div></div>"#)),
+            }
+            if let Some((_, services)) = health.filter(|(_, s)| !s.is_empty()) {
+                let pills: Vec<Html> = services.iter().map(|(name, state)| html!(r#"<em class="pill {}" translate="no">{} · {}</em> "#, if state == "active" { "lime" } else { "red" }, name, state)).collect();
+                services_card = Some(html!(
+                    r#"<section class="card">
+        <div class="card-head"><h2>Services</h2></div>
+        <p class="pills">{}</p>
+      </section>"#,
+                    pills
+                ));
+            }
+        }
+
         let domain_list = if domains.is_empty() {
             html!(r#"<p class="empty">No domains yet. <a href="/domains/new">Add the first one.</a></p>"#)
         } else {
@@ -96,6 +117,7 @@ pub fn register(r: &mut Routes) {
       {}
 
       {}
+      {}
 
       <section class="stats">
         {}
@@ -109,6 +131,8 @@ pub fn register(r: &mut Routes) {
 
         {}
       </div>
+
+      {}
 
       <section class="card">
         <div class="card-head"><h2>Recent activity</h2><a class="more" href="/activity">Full log →</a></div>
@@ -124,6 +148,7 @@ pub fn register(r: &mut Routes) {
                 }
             ),
             two_factor_notice,
+            agent_notice,
             stats,
             domain_list,
             receipt(Receipt {
@@ -136,6 +161,7 @@ pub fn register(r: &mut Routes) {
                 thanks: &thanks,
                 animate: false,
             }),
+            services_card,
             activity_table(&log, user.is_admin)
         );
         rq.page("Dashboard", "dashboard", body)

@@ -114,6 +114,9 @@ fn the_agent_applies_what_the_panel_writes() {
 
     assert!(commands.contains("systemctl reload opendkim"), "the example plugin did not run\n{commands}\n{agent_log}");
 
+    // The admin's dashboard knows the agent is alive.
+    assert!(dir.join("status/server.json").exists() && !root.get("/").text.contains("The agent has never reported."));
+
     // The forward is in the alias table.
     assert_eq!(fs::read_to_string(dir.join("mail/forwards")).expect(&agent_log), "sales@example.com boss@example.org\n");
 
