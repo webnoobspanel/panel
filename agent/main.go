@@ -9,9 +9,9 @@ import (
 	"crypto/cipher"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"encoding/hex"
 	"flag"
 	"fmt"
 	"log"
@@ -25,7 +25,8 @@ import (
 )
 
 type Agent struct {
-	Generated, Vhosts, KeyFile, NginxDir, PHPDir, LEDir, Archive, Plugins, MailDir, ACMEEmail, WebUser, PanelUser, CronDir string
+	Generated, Vhosts, KeyFile, NginxDir, PHPDir, LEDir, Archive, Plugins, MailDir, ACMEEmail, WebUser, PanelUser, CronDir, BackupDir string
+	BackupKeep                                                                                                                        int
 
 	bad      map[string]string // input path -> content that already failed, so a broken file is logged once
 	badSince time.Time
@@ -57,6 +58,8 @@ func main() {
 	flag.StringVar(&a.WebUser, "web-user", "www-data", "user that nginx runs as")
 	flag.StringVar(&a.PanelUser, "panel-user", "webnoobs", "user that the panel runs as (its file manager writes into the sites)")
 	flag.StringVar(&a.CronDir, "cron-dir", "/etc/cron.d", "where the sites' scheduled tasks are installed")
+	flag.StringVar(&a.BackupDir, "backup-dir", "/var/lib/webnoobs/backups", "where the nightly backups go; empty turns them off")
+	flag.IntVar(&a.BackupKeep, "backup-keep", 7, "how many nightly backups to keep")
 	interval := flag.Duration("interval", 5*time.Second, "time between passes")
 	once := flag.Bool("once", false, "run one pass and exit")
 	flag.Parse()
@@ -83,6 +86,7 @@ func (a *Agent) Pass() {
 	a.jobs("mail", a.mailJob)
 	a.removed()
 	a.pluginJobs()
+	a.backup(time.Now())
 }
 
 // ---- validation -----------------------------------------------------------
@@ -707,6 +711,54 @@ func (a *Agent) syncCron() {
 			log.Printf("cron: removed %s", filepath.Base(f))
 		}
 	}
+}
+
+// ---- backups --------------------------------------------------------------
+
+// backup runs once a day, after 03:00: one archive per site and one dump of
+// all databases, keeping the newest -backup-keep of each. Backups of a site
+// that was deleted are left alone.
+// shortcut: runs inside the pass, so panel changes wait while a large site is archived; give it its own timer unit if that hurts.
+// shortcut: mailboxes are not included (the agent does not know where Dovecot stores them), back up the mail directory yourself.
+func (a *Agent) backup(now time.Time) {
+	day := now.Format("2006-01-02")
+	stamp := filepath.Join(a.BackupDir, "last-run")
+	if last, _ := os.ReadFile(stamp); a.BackupDir == "" || now.Hour() < 3 || string(last) == day {
+		return
+	}
+	// Written first: a backup that fails is logged and tried again tomorrow, not every few seconds.
+	if err := writeAtomic(stamp, []byte(day), 0o600); err != nil {
+		log.Printf("backup: %v", err)
+		return
+	}
+	one := func(dir string, cmds ...[]string) {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			log.Printf("backup: %v", err)
+			return
+		}
+		for _, c := range cmds {
+			if _, err := run("", c[0], c[1:]...); err != nil {
+				log.Printf("backup: %v", err)
+				return
+			}
+		}
+		old, _ := filepath.Glob(filepath.Join(dir, "20*")) // named by date, so sorted oldest first
+		for i := 0; i < len(old)-a.BackupKeep; i++ {
+			os.Remove(old[i])
+		}
+	}
+	sites, _ := filepath.Glob(filepath.Join(a.Generated, "nginx", "*.conf"))
+	for _, f := range sites {
+		if name := strings.TrimSuffix(filepath.Base(f), ".conf"); validHostname(name) {
+			dir := filepath.Join(a.BackupDir, name)
+			one(dir, []string{"tar", "-czf", filepath.Join(dir, day+".tar.gz"), "-C", a.Vhosts, "--", name})
+		}
+	}
+	dump := filepath.Join(a.BackupDir, "databases", day+".sql")
+	one(filepath.Dir(dump),
+		[]string{"mysqldump", "--single-transaction", "--all-databases", "--result-file=" + dump},
+		[]string{"gzip", "-f", dump})
+	log.Printf("backup: done for %s", day)
 }
 
 // ---- plugins --------------------------------------------------------------

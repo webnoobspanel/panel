@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Sealed by the panel's encryptSecret with PANEL_SECRET=test.
@@ -438,5 +439,46 @@ func TestCron(t *testing.T) {
 	a.Pass()
 	if exists(tab) {
 		t.Error("cron file was not removed with its list")
+	}
+}
+
+func TestBackup(t *testing.T) {
+	a, calls := setup(t, nil)
+	a.BackupDir, a.BackupKeep = filepath.Join(t.TempDir(), "backups"), 2
+	put(t, filepath.Join(a.Generated, "nginx", "example.com.conf"), golden(t, "plain.conf"))
+	site := filepath.Join(a.BackupDir, "example.com")
+	for _, day := range []string{"2026-01-01", "2026-01-02", "2026-01-03"} {
+		put(t, filepath.Join(site, day+".tar.gz"), []byte("x"))
+	}
+	at := func(hour int) time.Time { return time.Date(2026, 1, 4, hour, 0, 0, 0, time.UTC) }
+
+	a.backup(at(2))
+	if len(*calls) != 0 {
+		t.Fatalf("ran before 03:00: %q", *calls)
+	}
+	a.backup(at(4))
+	for _, want := range []string{
+		"tar -czf " + filepath.Join(site, "2026-01-04.tar.gz") + " -C /var/www/vhosts -- example.com",
+		"mysqldump --single-transaction --all-databases --result-file=" + filepath.Join(a.BackupDir, "databases", "2026-01-04.sql"),
+		"gzip -f " + filepath.Join(a.BackupDir, "databases", "2026-01-04.sql"),
+	} {
+		if !ran(calls, want) {
+			t.Errorf("did not run %q; ran %q", want, *calls)
+		}
+	}
+	// The fake tar wrote nothing, so the three old files are all there is: the oldest goes.
+	if left, _ := filepath.Glob(filepath.Join(site, "*")); len(left) != 2 || exists(filepath.Join(site, "2026-01-01.tar.gz")) {
+		t.Errorf("kept %q", left)
+	}
+	n := len(*calls)
+	a.backup(at(5))
+	if len(*calls) != n {
+		t.Error("ran twice on the same day")
+	}
+
+	a.BackupDir = ""
+	a.backup(at(4).AddDate(0, 0, 1))
+	if len(*calls) != n {
+		t.Error("ran although backups are off")
 	}
 }
