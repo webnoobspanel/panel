@@ -249,6 +249,14 @@ pub fn write_sftp_job(cx: Cx, domain: &str, password: Option<&str>) -> Res<()> {
     write_job(cx, "sftp", &format!("{action}-{name}"), json!({ "action": action, "domain": name, "password": seal(cx, password), "at": iso(now()) }))
 }
 
+/// A login for a folder of the site ("" = the whole site), or with no login: take the protection off.
+pub fn write_protect_job(cx: Cx, domain: &str, path: &str, login: Option<(&str, &str)>) -> Res<()> {
+    let name = hostname(domain)?;
+    let action = if login.is_some() { "set" } else { "delete" };
+    let job = json!({ "action": action, "domain": name, "path": path, "user": login.map(|l| l.0), "password": seal(cx, login.map(|l| l.1)), "at": iso(now()) });
+    write_job(cx, "protect", &format!("{action}-{name}"), job)
+}
+
 pub fn remove_domain_config(cx: Cx, domain: &str) -> Res<()> {
     let name = hostname(domain)?;
     let generated = &cx.app.cfg.generated_dir;

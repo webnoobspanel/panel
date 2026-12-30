@@ -861,3 +861,70 @@ func TestPoolLimits(t *testing.T) {
 		t.Error("invented limits for an old vhost")
 	}
 }
+
+func TestProtect(t *testing.T) {
+	a, calls := setup(t, nil)
+	a.bad = map[string]string{}
+	a.ProtectDir, a.ProtectConf = filepath.Join(t.TempDir(), "protect"), filepath.Join(t.TempDir(), "protect.conf")
+	put(t, filepath.Join(a.Generated, "nginx", "example.com.conf"), golden(t, "plain.conf"))
+	job := func(name, body string) string {
+		f := filepath.Join(a.Generated, "protect", name)
+		put(t, f, []byte(body))
+		a.jobs("protect", a.protectJob)
+		a.syncProtect()
+		return f
+	}
+	job("1.json", `{"action":"set","domain":"example.com","path":"shop","user":"bob","password":"`+sealed+`"}`)
+	job("2.json", `{"action":"set","domain":"example.com","path":"shop/admin.v2","user":"eve","password":"`+sealed+`"}`)
+	job("3.json", `{"action":"set","domain":"example.com","path":"","user":"all","password":"`+sealed+`"}`)
+	login := filepath.Join(a.ProtectDir, "example.com", "d73686f70") // hex("shop")
+	if got, _ := os.ReadFile(login); string(got) != "bob:$6$salt$hash-of-"+sealedPlain+"\n" {
+		t.Errorf("login file: %q", got)
+	}
+	if !ran(calls, "chown root:www-data "+login) || !ran(calls, "nginx -t") || !ran(calls, "systemctl reload nginx") {
+		t.Errorf("ran %q", *calls)
+	}
+	conf, _ := os.ReadFile(a.ProtectConf)
+	deep, shallow, acme, whole := strings.Index(string(conf), `"~^example\.com/shop/admin\.v2(/|$)" "Restricted";`), strings.Index(string(conf), `"~^example\.com/shop(/|$)" "Restricted";`), strings.Index(string(conf), `"~^example\.com/\.well-known/acme-challenge/" off;`), strings.Index(string(conf), `"~^example\.com/" "Restricted";`)
+	if deep < 0 || !(deep < shallow && shallow < acme && acme < whole) {
+		t.Errorf("order of patterns is wrong (%d %d %d %d):\n%s", deep, shallow, acme, whole, conf)
+	}
+	if !strings.Contains(string(conf), `"~^example\.com/shop(/|$)" `+filepath.ToSlash(login)+";") || !strings.HasSuffix(string(conf), "auth_basic $wn_realm;\nauth_basic_user_file $wn_users;\n") || strings.Count(string(conf), "    volatile;\n") != 2 {
+		t.Errorf("conf:\n%s", conf)
+	}
+
+	// nginx refuses the new file: the previous one stays.
+	run0 := run
+	run = func(stdin, name string, args ...string) (string, error) {
+		if name == "nginx" {
+			return "", errors.New("nginx: test failed")
+		}
+		return run0(stdin, name, args...)
+	}
+	job("4.json", `{"action":"delete","domain":"example.com","path":"shop"}`)
+	if now, _ := os.ReadFile(a.ProtectConf); string(now) != string(conf) {
+		t.Errorf("a refused config replaced the working one")
+	}
+	run = run0
+	a.bad = map[string]string{}
+	for _, p := range []string{"shop/admin.v2", ""} {
+		job("5.json", `{"action":"delete","domain":"example.com","path":"`+p+`"}`)
+	}
+	if exists(a.ProtectConf) {
+		t.Errorf("nothing is protected any more, the file should be gone")
+	}
+
+	n := len(*calls)
+	for i, bad := range []string{
+		`{"action":"set","domain":"ghost.com","path":"x","user":"bob","password":"` + sealed + `"}`,
+		`{"action":"set","domain":"example.com","path":"../etc","user":"bob","password":"` + sealed + `"}`,
+		`{"action":"set","domain":"example.com","path":"a b","user":"bob","password":"` + sealed + `"}`,
+		`{"action":"set","domain":"example.com","path":"x","user":"bob:x","password":"` + sealed + `"}`,
+		`{"action":"set","domain":"example.com","path":"x","user":"bob","password":null}`,
+		`{"action":"shell","domain":"example.com","path":"x"}`,
+	} {
+		if f := job(string(rune('a'+i))+".json", bad); !exists(f+".failed") || len(*calls) != n {
+			t.Errorf("acted on %s", bad)
+		}
+	}
+}

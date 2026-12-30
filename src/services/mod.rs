@@ -20,6 +20,7 @@ pub fn agent_health(cfg: &crate::config::Config) -> Option<(i64, Vec<(String, St
     Some((report["at"].as_i64()?.checked_mul(1000)?, services))
 }
 pub mod forwards;
+pub mod protect;
 pub mod mailboxes;
 pub mod tokens;
 pub mod users;

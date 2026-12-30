@@ -822,3 +822,45 @@ fn php_limits_are_one_of_the_offered_choices_and_reach_the_vhost() {
     }
     assert_eq!((site.count("SELECT upload_mb FROM domains"), site.count("SELECT php_memory_mb FROM domains")), (128, 512));
 }
+
+#[test]
+fn protected_folders_send_a_sealed_login_to_the_agent() {
+    let site = site();
+    let id = with_alice_domain(&site);
+    let mut alice = site.login("alice");
+    let url = format!("/domains/{id}/protected");
+    alice.get(&format!("/domains/{id}"));
+    alice.post(&url, &[("path", "/shop/admin/"), ("username", "bob"), ("password", "a good folder pass")]);
+    alice.post(&url, &[("path", ""), ("username", "all"), ("password", "a good folder pass")]);
+    let jobs = site.generated("protect");
+    assert_eq!(jobs.len(), 2);
+    assert!(jobs[0].1.contains(r#""action":"set""#) && jobs[0].1.contains(r#""domain":"alice-shop.com""#) && jobs[0].1.contains(r#""path":"shop/admin""#) && jobs[0].1.contains(r#""user":"bob""#));
+    assert!(jobs[0].1.contains(r#""password":"v1."#) && !jobs[0].1.contains("a good folder pass"), "the password must be sealed");
+    assert!(jobs[1].1.contains(r#""path":"""#));
+    let page = alice.get(&format!("/domains/{id}")).text;
+    assert!(page.contains(">/shop/admin<") && page.contains(">bob<"), "{page}");
+
+    // Protecting the folder again replaces its login instead of adding a second one.
+    alice.post(&url, &[("path", "shop/admin"), ("username", "eve"), ("password", "another folder pass")]);
+    assert_eq!(site.count("SELECT COUNT(*) FROM protected_dirs WHERE username = 'eve'"), 1);
+    assert_eq!(site.count("SELECT COUNT(*) FROM protected_dirs"), 2);
+
+    // Refused: paths that leave the site or need quoting, odd user names, weak passwords.
+    for (path, user, pass) in [("../etc", "bob", "a good folder pass"), ("a b", "bob", "a good folder pass"), (".git", "bob", "a good folder pass"), ("x", "bob:x", "a good folder pass"), ("x", "", "a good folder pass"), ("x", "bob", "short")] {
+        alice.post(&url, &[("path", path), ("username", user), ("password", pass)]);
+    }
+    assert_eq!(site.count("SELECT COUNT(*) FROM protected_dirs"), 2);
+    assert_eq!(site.generated("protect").len(), 3);
+
+    // Someone else's domain: nothing happens.
+    let mut mallory = site.login("mallory");
+    mallory.get("/dashboard");
+    mallory.post(&url, &[("path", "x"), ("username", "mallory"), ("password", "a good folder pass")]);
+    mallory.post(&format!("{url}/1/delete"), &[]);
+    assert_eq!(site.count("SELECT COUNT(*) FROM protected_dirs"), 2);
+
+    alice.post(&format!("{url}/1/delete"), &[]);
+    let jobs = site.generated("protect");
+    assert!(jobs[3].1.contains(r#""action":"delete""#) && jobs[3].1.contains(r#""path":"shop/admin""#) && jobs[3].1.contains(r#""password":null"#), "{}", jobs[3].1);
+    assert_eq!(site.count("SELECT COUNT(*) FROM protected_dirs"), 1);
+}

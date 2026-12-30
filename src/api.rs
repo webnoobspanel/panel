@@ -10,7 +10,7 @@ use crate::db;
 use crate::error::{http, Error, Res};
 use crate::files::Entry;
 use crate::http::{client_ip, Match, Params, Req, Resp, Router};
-use crate::services::{backups, cron, forwards, databases, domains, files, mailboxes, tokens, users, Actor};
+use crate::services::{backups, cron, forwards, protect, databases, domains, files, mailboxes, tokens, users, Actor};
 use crate::sys::{self, iso, now};
 use crate::validate::{self as v, Input};
 use crate::Cx;
@@ -159,6 +159,20 @@ pub fn routes() -> Router<ApiRoute> {
     def!("DELETE", "/domains/:id/cron/:jobId", "Delete a scheduled task.", false, |c| {
         let (domain, job) = cron::remove(c.cx, c.actor, c.id("id"), c.id("jobId"))?;
         ok(cron::serialize(&job, &domain))
+    });
+
+    // ---- password-protected folders ----
+    def!("GET", "/domains/:id/protected", "List the password-protected folders of a site.", false, |c| {
+        let (domain, list) = protect::list(c.cx, c.actor, c.id("id"))?;
+        ok(list.iter().map(|p| protect::serialize(p, &domain)).collect())
+    });
+    def!("POST", "/domains/:id/protected", "Ask visitors for a login. Body: path (folder below the web root, empty for the whole site), username, password. Replaces the login if the folder has one.", false, |c| {
+        let (domain, row) = protect::set(c.cx, c.actor, c.id("id"), &c.body)?;
+        created(protect::serialize(&row, &domain))
+    });
+    def!("DELETE", "/domains/:id/protected/:dirId", "Take the login off a folder.", false, |c| {
+        let (domain, row) = protect::remove(c.cx, c.actor, c.id("id"), c.id("dirId"))?;
+        ok(protect::serialize(&row, &domain))
     });
 
     // ---- mail forwards ----

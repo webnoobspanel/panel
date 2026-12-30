@@ -31,6 +31,7 @@ from the repository root.
 | (nothing, once a day after 03:00) | Backup: one `tar.gz` per site and one `mysqldump` of all databases plus one per database in `/var/lib/webnoobs-agent/backups/`, the newest 7 kept (`-backup-keep`). Mailboxes are not included |
 | `forwards/<domain>.json` | The domain's mail forwards. Becomes the Postfix alias table `/etc/webnoobs/mail/forwards` (+ `forward-domains`); an address that is also a mailbox keeps a copy, and `"from":"*"` is the catch-all |
 | (every mail domain) | A DKIM key in `/etc/webnoobs/mail/dkim/`, the tables `dkim.keytable` and `dkim.signingtable` for OpenDKIM, and the DNS record for the panel's Mail tab |
+| `protect/*.json` | `set` puts a login (user name, password sealed by the panel) on a folder of a site, `delete` takes it off. Logins are kept hashed in `/etc/webnoobs/protect/<domain>/`, readable by root and nginx only; `/etc/nginx/conf.d/webnoobs-protect.conf` switches the protection on (needs `conf.d/*.conf` included at http level, as Debian does, and no other `auth_basic` at http level) |
 | `sftp/*.json` | `set` gives the site's account a password (sealed by the panel) and adds it to the group `webnoobs-sftp`; `disable` locks it again. The account never gets a shell |
 | `restore/*.json` | Puts a site's files back from the nightly backup of the requested day. The current files are set aside and come back if unpacking fails. With `"database"` instead of `"domain"`: loads that database's dump of the day back into it (its tables are replaced, tables created since stay). Mail is not touched |
 | (nothing, once a minute) | Reports that it is alive and the systemd state of nginx, MariaDB, Postfix, Dovecot, OpenDKIM, cron, ssh and each PHP-FPM, for the admin's dashboard |
@@ -161,6 +162,7 @@ Exit 0 means done, anything else marks the job failed.
 | `on-domain-restored` | `{"domain","day"}` |
 | `on-database-restored` | `{"name","day"}` |
 | `on-sftp-set`, `on-sftp-disable` | `{"domain","user"}` |
+| `on-protect-set`, `on-protect-delete` | `{"domain","path"}` |
 
 A ready-made one is in [`plugins/`](plugins): `on-mail-set` reloads OpenDKIM so a new mail domain is signed right away.
 

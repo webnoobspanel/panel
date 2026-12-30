@@ -33,8 +33,8 @@ import (
 )
 
 type Agent struct {
-	Generated, Vhosts, KeyFile, NginxDir, PHPDir, LEDir, Archive, Plugins, MailDir, ACMEEmail, WebUser, PanelUser, CronDir, BackupDir, StatusDir, DKIMUser, DovecotGroup, NginxLogs string
-	BackupKeep                                                                                                                                                                      int
+	Generated, Vhosts, KeyFile, NginxDir, PHPDir, LEDir, Archive, Plugins, MailDir, ACMEEmail, WebUser, PanelUser, CronDir, BackupDir, StatusDir, DKIMUser, DovecotGroup, NginxLogs, ProtectDir, ProtectConf string
+	BackupKeep                                                                                                                                                                                               int
 
 	healthAt time.Time
 	usageAt  time.Time
@@ -74,6 +74,8 @@ func main() {
 	flag.IntVar(&a.BackupKeep, "backup-keep", 7, "how many nightly backups to keep")
 	flag.StringVar(&a.DKIMUser, "dkim-user", "opendkim", "user that must be able to read the DKIM keys; empty leaves them to root")
 	flag.StringVar(&a.DovecotGroup, "dovecot-group", "dovecot", "group that must be able to read the mailbox password file; empty leaves it to root")
+	flag.StringVar(&a.ProtectDir, "protect-dir", "/etc/webnoobs/protect", "where the logins of password-protected folders are kept")
+	flag.StringVar(&a.ProtectConf, "protect-conf", "/etc/nginx/conf.d/webnoobs-protect.conf", "nginx file (http level) that switches the password protection on")
 	flag.StringVar(&a.NginxLogs, "nginx-logs", "/var/log/nginx", "where nginx writes the per-site logs named in the vhosts")
 	interval := flag.Duration("interval", 5*time.Second, "time between passes")
 	once := flag.Bool("once", false, "run one pass and exit")
@@ -103,7 +105,9 @@ func (a *Agent) Pass() {
 	a.syncDKIM()
 	a.jobs("restore", a.restoreJob)
 	a.jobs("sftp", a.sftpJob)
+	a.jobs("protect", a.protectJob)
 	a.removed()
+	a.syncProtect()
 	a.pluginJobs()
 	a.backup(time.Now())
 	a.health(time.Now())
@@ -911,6 +915,7 @@ func (a *Agent) removed() {
 		a.retireBackups(name, name+".json")
 		os.Remove(filepath.Join(a.StatusDir, "logs", name+".access.log"))
 		os.Remove(filepath.Join(a.StatusDir, "logs", name+".error.log"))
+		os.RemoveAll(filepath.Join(a.ProtectDir, name))
 		run("", "userdel", siteUser(name)) // fails if the site never had an account; nothing to do then
 		os.Remove(m)
 		delete(a.bad, m)
@@ -1337,12 +1342,154 @@ func (a *Agent) hook(event string, payload map[string]any) {
 }
 
 // pluginJobs hands generated/<kind>/*.json to the plugin named <kind>.
+// ---- password-protected folders -------------------------------------------
+
+var (
+	protectPathRe = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$`)
+	protectUserRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,32}$`)
+)
+
+func validProtectPath(p string) bool {
+	return p == "" || len(p) <= 100 && protectPathRe.MatchString(p) // "" is the whole site
+}
+
+// protectJob puts a login on a folder of a site or takes it off again. Each
+// folder has one file holding its login; syncProtect turns the files into nginx config.
+func (a *Agent) protectJob(raw []byte) error {
+	var job struct {
+		Action, Domain, Path, User string
+		Password                   *string
+	}
+	if err := json.Unmarshal(raw, &job); err != nil {
+		return err
+	}
+	if !validHostname(job.Domain) || !exists(filepath.Join(a.Generated, "nginx", job.Domain+".conf")) {
+		return errors.New("no such site")
+	}
+	if !validProtectPath(job.Path) {
+		return errors.New("bad path")
+	}
+	file := filepath.Join(a.ProtectDir, job.Domain, "d"+hex.EncodeToString([]byte(job.Path)))
+	switch job.Action {
+	case "set":
+		if !protectUserRe.MatchString(job.User) || job.Password == nil {
+			return errors.New("bad user or no password")
+		}
+		password, err := a.open(*job.Password)
+		if err != nil {
+			return err
+		}
+		if password == "" || strings.ContainsAny(password, "\r\n") {
+			return errors.New("bad password")
+		}
+		out, err := run(password+"\n", "openssl", "passwd", "-6", "-stdin")
+		if err != nil {
+			return err
+		}
+		hash := strings.TrimSpace(out)
+		if !strings.HasPrefix(hash, "$6$") || strings.ContainsAny(hash, ":\n") {
+			return errors.New("unexpected openssl output")
+		}
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			return err
+		}
+		if err := writeAtomic(file, []byte(job.User+":"+hash+"\n"), 0o640); err != nil {
+			return err
+		}
+		// nginx reads the file per request as its own user; nobody else may.
+		if _, err := run("", "chown", "root:"+a.WebUser, file); err != nil {
+			return err
+		}
+	case "delete":
+		if err := os.Remove(file); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	default:
+		return fmt.Errorf("unknown action %q", job.Action)
+	}
+	a.hook("protect-"+job.Action, map[string]any{"domain": job.Domain, "path": job.Path})
+	return nil
+}
+
+// protectConf is the nginx config for the login files: two maps from
+// "<site>/<request path>" to the realm and the login file, used by every
+// vhost because the two auth_basic lines sit at http level. "volatile" makes
+// nginx look again after an internal redirect: without it a missing path in an
+// open folder would hand out the protected index.php.
+func protectConf(files []string) string {
+	type entry struct{ domain, path, file string }
+	var entries []entry
+	for _, f := range files {
+		domain := filepath.Base(filepath.Dir(f))
+		path, err := hex.DecodeString(strings.TrimPrefix(filepath.Base(f), "d"))
+		if err != nil || !validHostname(domain) || !validProtectPath(string(path)) {
+			continue
+		}
+		entries = append(entries, entry{domain, string(path), f})
+	}
+	if len(entries) == 0 {
+		return ""
+	}
+	// nginx takes the first pattern that matches: the deeper folder has to come first.
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].domain != entries[j].domain {
+			return entries[i].domain < entries[j].domain
+		}
+		return len(entries[i].path) > len(entries[j].path)
+	})
+	var realm, users strings.Builder
+	for _, e := range entries {
+		pattern := "\"~^" + regexp.QuoteMeta(e.domain) + "/" + regexp.QuoteMeta(e.path) + "(/|$)\""
+		if e.path == "" {
+			// The whole site, except what Let's Encrypt has to fetch to renew the certificate.
+			realm.WriteString("    \"~^" + regexp.QuoteMeta(e.domain) + "/\\.well-known/acme-challenge/\" off;\n")
+			pattern = "\"~^" + regexp.QuoteMeta(e.domain) + "/\""
+		}
+		realm.WriteString("    " + pattern + " \"Restricted\";\n")
+		users.WriteString("    " + pattern + " " + filepath.ToSlash(e.file) + ";\n")
+	}
+	return "# generated by webnoobs-agent — do not edit\n" +
+		"map $server_name$uri $wn_realm {\n    volatile;\n    default off;\n" + realm.String() + "}\n" +
+		"map $server_name$uri $wn_users {\n    volatile;\n    default /dev/null;\n" + users.String() + "}\n" +
+		"auth_basic $wn_realm;\nauth_basic_user_file $wn_users;\n"
+}
+
+func (a *Agent) syncProtect() {
+	files, _ := filepath.Glob(filepath.Join(a.ProtectDir, "*", "d*"))
+	want := protectConf(files)
+	have, _ := os.ReadFile(a.ProtectConf)
+	if string(have) == want || a.failedOnce(a.ProtectConf, []byte(want)) {
+		return
+	}
+	put := func(content string) error {
+		if content == "" {
+			os.Remove(a.ProtectConf)
+			return nil
+		}
+		return writeAtomic(a.ProtectConf, []byte(content), 0o644)
+	}
+	err := put(want)
+	if err == nil {
+		_, err = run("", "nginx", "-t")
+	}
+	if err != nil {
+		put(string(have))
+		log.Printf("protect: not applied, folders keep their previous protection: %v", err)
+		return
+	}
+	delete(a.bad, a.ProtectConf)
+	if _, err := run("", "systemctl", "reload", "nginx"); err != nil {
+		log.Printf("protect: %v", err)
+	}
+	log.Printf("protect: %d folder(s)", strings.Count(want, "\"Restricted\""))
+}
+
 func (a *Agent) pluginJobs() {
 	dirs, _ := os.ReadDir(a.Generated)
 	for _, d := range dirs {
 		kind := d.Name()
 		switch kind {
-		case "nginx", "databases", "mail", "removed", "cron", "restore", "sftp", "forwards":
+		case "nginx", "databases", "mail", "removed", "cron", "restore", "sftp", "forwards", "protect":
 			continue
 		}
 		if !d.IsDir() || !kindRe.MatchString(kind) || !exists(filepath.Join(a.Plugins, kind)) {

@@ -5,6 +5,7 @@ use crate::html::{on, Html};
 use crate::http::Resp;
 use crate::provision::docroot;
 use crate::services::domains::{self, Domain};
+use crate::services::protect;
 use crate::session::User;
 use crate::sys::format_date;
 use crate::validate::Input;
@@ -190,6 +191,45 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
         sftp_buttons
     );
 
+    let (_, folders) = protect::list(rq.cx, &rq.actor(), domain.id)?;
+    let folder_rows: Vec<Html> = folders
+        .iter()
+        .map(|p| {
+            let delete = (!locked).then(|| post_button(rq, &format!("{base}/protected/{}/delete", p.id), "Remove", Btn { cls: "danger", confirm: "Remove the login from this folder? Everyone can open it again.", ..Btn::default() }));
+            html!(r#"<div class="line"><span class="mono" translate="no">/{}</span><i class="lead"></i><span class="mono" translate="no">{}</span><span>{}</span></div>"#, p.path, p.username, delete)
+        })
+        .collect();
+    let folder_form = (!locked).then(|| {
+        html!(
+            r#"<form method="post" action="{}/protected" class="form">
+          {}
+          <div class="grid-fields">
+            <label>Folder
+              <span class="affix"><span class="mono">/</span><input name="path" maxlength="100" class="mono" placeholder="shop/admin" autocapitalize="none" spellcheck="false"></span>
+              <small>Leave empty to protect the whole site.</small>
+            </label>
+            <label>User name <input name="username" required maxlength="32" class="mono" autocapitalize="none" spellcheck="false" autocomplete="off"></label>
+            <label>Password <input type="password" name="password" required minlength="12" maxlength="256" autocomplete="new-password"></label>
+          </div>
+          <div class="actions"><button class="button primary" type="submit">Protect folder</button></div>
+        </form>"#,
+            base,
+            csrf_field(rq)
+        )
+    });
+    let sftp = html!(
+        r#"{}
+      <section class="card" id="protected">
+        <div class="card-head"><h2>Password-protected folders</h2></div>
+        <p class="muted">Visitors must sign in before they see anything in the folder. Protecting a folder again replaces its login.</p>
+        {}
+        {}
+      </section>"#,
+        sftp,
+        folder_rows,
+        folder_form
+    );
+
     let on_server = match domains::agent_status(rq.cx, &domain) {
         ("applied", _) => html!(r#"<em class="pill lime">live</em>"#),
         // The reason can name paths and commands of the server, so only admins see it.
@@ -345,6 +385,18 @@ pub fn register(r: &mut Routes) {
             domain.id
         );
         rq.page("SFTP password", "domains", body)
+    });
+
+    post(r, "/domains/:id/protected", |rq| {
+        let (domain, row) = protect::set(rq.cx, &rq.actor(), rq.id("id"), &rq.form)?;
+        rq.set_flash("ok", &format!("The folder /{} asks for a login as soon as the server has applied it.", row.path))?;
+        Ok(Resp::redirect(&format!("/domains/{}#protected", domain.id)))
+    });
+
+    post(r, "/domains/:id/protected/:dirId/delete", |rq| {
+        protect::remove(rq.cx, &rq.actor(), rq.id("id"), rq.id("dirId"))?;
+        rq.set_flash("ok", "The folder is open again.")?;
+        Ok(Resp::redirect(&format!("/domains/{}#protected", rq.id("id"))))
     });
 
     post(r, "/domains/:id/sftp/disable", |rq| {

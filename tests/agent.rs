@@ -32,6 +32,7 @@ fn the_agent_applies_what_the_panel_writes() {
     root.post("/domains/1/forwards", &[("local_part", "sales"), ("destination", "boss@example.org")]);
     let sftp = root.post("/domains/1/sftp", &[]);
     let sftp_password = between(&sftp.text, r#"id="sftp-secret">"#, "<").unwrap().to_string();
+    root.post("/domains/1/protected", &[("path", "shop/admin"), ("username", "bob"), ("password", "a good folder pass")]);
     root.post("/domains/2/delete", &[]);
 
     // A backup from "last night", then the site is defaced and the owner asks for the backup.
@@ -73,7 +74,7 @@ fn the_agent_applies_what_the_panel_writes() {
     let out = Command::new(agent)
         .args(["-once", "-generated", &path("generated"), "-vhosts", &path("vhosts"), "-key", &path("secret.key")])
         .args(["-nginx-dir", &path("etc/nginx"), "-php-dir", &path("etc/php"), "-letsencrypt-dir", &path("etc/letsencrypt")])
-        .args(["-archive", &path("archive"), "-plugins", &path("plugins"), "-mail-dir", &path("mail"), "-cron-dir", &path("etc/cron.d"), "-backup-dir", &path("backups"), "-status", &path("status"), "-dkim-user", "", "-dovecot-group", ""])
+        .args(["-archive", &path("archive"), "-plugins", &path("plugins"), "-mail-dir", &path("mail"), "-cron-dir", &path("etc/cron.d"), "-backup-dir", &path("backups"), "-status", &path("status"), "-dkim-user", "", "-dovecot-group", "", "-protect-dir", &path("protect"), "-protect-conf", &path("etc/protect.conf")])
         .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()))
         .env("WN_LOG", &log)
         .env_remove("PANEL_SECRET")
@@ -105,6 +106,11 @@ fn the_agent_applies_what_the_panel_writes() {
 
     // The SFTP password the owner saw is set for the account the panel named.
     assert!(sftp.text.contains(user) && commands.contains(&format!("{user}:{sftp_password}")) && commands.contains(&format!("usermod -aG webnoobs-sftp {user}")), "{commands}");
+
+    // The protected folder: nginx gets a hash of the password the owner typed, and is told where the folder is.
+    let login = fs::read_to_string(dir.join("protect/example.com").join(format!("d{}", "shop/admin".bytes().map(|b| format!("{b:02x}")).collect::<String>()))).expect(&agent_log);
+    assert!(login.starts_with("bob:$6$"), "{login}");
+    assert!(fs::read_to_string(dir.join("etc/protect.conf")).expect(&agent_log).contains(r#""~^example\.com/shop/admin(/|$)" "Restricted";"#));
 
     // The mail domain got a DKIM key, and the panel shows its DNS record.
     let dkim = fs::read_to_string(dir.join("status/dkim/example.com.txt")).expect(&agent_log);
@@ -138,7 +144,7 @@ fn the_agent_applies_what_the_panel_writes() {
     assert!(dir.join("vhosts/example.com/httpdocs/index.html").exists());
 
     // Every job was consumed and none failed.
-    for kind in ["databases", "mail", "removed", "restore", "sftp"] {
+    for kind in ["databases", "mail", "removed", "restore", "sftp", "protect"] {
         assert!(site.generated(kind).is_empty(), "{kind}: {agent_log}");
         assert_eq!(fs::read_dir(dir.join("generated").join(kind)).map(|d| d.count()).unwrap_or(0), 0, "{kind}: {agent_log}");
     }

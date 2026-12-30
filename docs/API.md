@@ -92,6 +92,8 @@ Email the customer the temporary password (they must change it at first sign-in)
 | GET, POST | `/domains/:id/mailboxes` | POST: `local_part`, `password`, `quota_mb?` |
 | GET, POST | `/domains/:id/forwards` | POST: `local_part` (`*` = catch-all), `destination` |
 | DELETE | `/domains/:id/forwards/:forwardId` | |
+| GET, POST | `/domains/:id/protected` | Password-protected folders. POST: `path` (folder below the web root, empty = whole site), `username`, `password`; replaces the login of a folder that has one |
+| DELETE | `/domains/:id/protected/:dirId` | Opens the folder again |
 | GET, PATCH, DELETE | `/domains/:id/mailboxes/:boxId` | PATCH: `password`, `quota_mb` |
 | GET, DELETE | `/domains/:id/files?path=` | list folder / delete (recursive) |
 | GET, PUT | `/domains/:id/files/content` | GET `?path=`. PUT: `path`, `contents`, `create?` |

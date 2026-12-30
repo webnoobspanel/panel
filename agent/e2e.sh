@@ -58,10 +58,12 @@ site_user() { printf 'wn-%s' "$(printf %s "$1" | sha256sum | cut -c1-12)"; }
 U=$(site_user example.com); O=$(site_user other.com)
 agent() { PANEL_SECRET=test /agent -once >>/tmp/agent.log 2>&1; }
 
-mkdir -p $G/nginx $G/cron $G/databases $G/sftp $G/mail $G/forwards $G/restore $G/removed
+mkdir -p $G/nginx $G/cron $G/databases $G/sftp $G/mail $G/forwards $G/restore $G/removed $G/protect
 for d in example.com other.com; do
   mkdir -p $V/$d/httpdocs
   printf '<?php echo "php-ok ", ini_get("memory_limit"), " ", ini_get("upload_max_filesize"), " ", posix_getpwuid(posix_geteuid())["name"];' > $V/$d/httpdocs/index.php
+  mkdir $V/$d/httpdocs/secret && echo '<?php echo "secret-php";' > $V/$d/httpdocs/secret/index.php && echo secret-file > $V/$d/httpdocs/secret/notes.txt
+  mkdir -p $V/$d/httpdocs/.well-known/acme-challenge && echo t > $V/$d/httpdocs/.well-known/acme-challenge/token
   chown -R webnoobs: $V/$d
   sed "s/php8.3/php8.4/; s/example\.com/$d/g" /src/testdata/plain.conf > $G/nginx/$d.conf
 done
@@ -69,6 +71,8 @@ echo '{"jobs":[{"schedule":"*/5 * * * *","command":"php cron.php"}]}' > $G/cron/
 echo '{"action":"create","name":"alice_shop","user":"alice_shop","password":"'$SEALED'"}' > $G/databases/1-000001-create.json
 echo '{"action":"set","domain":"example.com","password":"'$SEALED'"}' > $G/sftp/1-000001-set.json
 echo '{"action":"set","address":"info@example.com","password":"'$SEALED'","quota_mb":100}' > $G/mail/1-000001-set.json
+echo '{"action":"set","domain":"example.com","path":"secret","user":"bob","password":"'$SEALED'"}' > $G/protect/1-000001-set.json
+echo '{"action":"set","domain":"other.com","path":"","user":"bob","password":"'$SEALED'"}' > $G/protect/1-000002-set.json
 echo '{"forwards":[{"from":"*","to":"all@example.org"},{"from":"sales","to":"boss@example.org"}]}' > $G/forwards/example.com.json
 
 fails=0
@@ -77,7 +81,13 @@ page() { curl -s -H "Host: $1" http://127.0.0.1/; }
 
 agent
 check "nginx serves PHP as the site's own account, with the vhost's limits" '[ "$(page example.com)" = "php-ok 256M 32M $U" ]'
-check "the other site runs as a different account"                        '[ "$(page other.com)" = "php-ok 256M 32M $O" ]'
+check "the other site runs as a different account"                        '[ "$(curl -s -u "bob:$PLAIN" -H "Host: other.com" http://127.0.0.1/)" = "php-ok 256M 32M $O" ]'
+code() { curl -s -o /dev/null -w '%{http_code}' -H "Host: $1" "http://127.0.0.1$2" ${3:-} ${4:-}; }
+check "a protected folder asks for a login: page, PHP, file, missing path"  '[ "$(code example.com /secret/)$(code example.com /secret/index.php)$(code example.com /secret/notes.txt)$(code example.com /secret/nothing-here)" = 401401401401 ]'
+check "the right login opens it, a wrong one does not"                    '[ "$(curl -s -u "bob:$PLAIN" -H "Host: example.com" http://127.0.0.1/secret/)" = secret-php ] && [ "$(code example.com /secret/ -u bob:wrong)" = 401 ]'
+check "the rest of the site stays open"                                   '[ "$(code example.com /)" = 200 ]'
+check "a whole site can be protected, certificate renewal stays possible" '[ "$(code other.com /)$(code other.com /secret/notes.txt)" = 401401 ] && [ "$(code other.com /.well-known/acme-challenge/token)$(code other.com /.well-known/acme-challenge/missing)" = 200401 ] && [ "$(code other.com / -u bob:$PLAIN)" = 200 ]'
+check "another site cannot read the login file"                           '! su -s /bin/sh $O -c "cat /etc/webnoobs/protect/example.com/*" && su -s /bin/sh www-data -c "cat /etc/webnoobs/protect/example.com/*"'
 check "the agent reported the vhost as applied"                           'grep -q "\"state\":\"applied\"" $S/example.com.json'
 check "the panel user can write into the site (ACL)"                      'su -s /bin/sh webnoobs -c "touch $V/example.com/httpdocs/from-panel"'
 check "PHP of the site can write into it"                                 'su -s /bin/sh $U -c "touch $V/example.com/httpdocs/from-php"'
@@ -136,9 +146,10 @@ echo '{"action":"disable","domain":"example.com","password":null}' > $G/sftp/3-0
 echo '{"action":"drop","name":"alice_shop","user":"alice_shop"}' > $G/databases/3-000001-drop.json
 agent
 check "HTTPS serves the site with the changed limits"                     '[ "$(https)" = "php-ok 512M 128M $U" ]'
+check "the folder is protected over HTTPS too"                            '[ "$(curl -sk -o /dev/null -w "%{http_code}" --resolve example.com:443:127.0.0.1 https://example.com/secret/)" = 401 ]'
 check "plain HTTP redirects to HTTPS"                                     'curl -sI -H "Host: example.com" http://127.0.0.1/ | grep -qi "^location: https://example.com/"'
 check "SFTP login is refused once it is off"                              '! echo "ls" | sftp_as $U'
-check "the removed site is gone: files, account, vhost"                   '[ ! -e $V/other.com ] && ! id $O && [ ! -e /etc/nginx/sites-enabled/other.com.conf ] && ls /var/lib/webnoobs-agent/archive/other.com-*.tar.gz'
+check "the removed site is gone: files, account, vhost, logins"           '[ ! -e /etc/webnoobs/protect/other.com ] && ! grep -q other /etc/nginx/conf.d/webnoobs-protect.conf && [ ! -e $V/other.com ] && ! id $O && [ ! -e /etc/nginx/sites-enabled/other.com.conf ] && ls /var/lib/webnoobs-agent/archive/other.com-*.tar.gz'
 check "SFTP off: account locked and out of the group"                     'passwd -S $U | grep -q " L " && ! id -nG $U | grep -qw webnoobs-sftp'
 check "the dropped database and its backups are gone from the list"       '! mariadb -e "USE alice_shop" && [ ! -e $S/backups/db/alice_shop.json ]'
 check "still no failed job"                                               '! ls $G/*/*.failed'
@@ -171,11 +182,15 @@ if [ -f /panel ]; then
   DB=$(api POST /databases '{"name":"shop","domain_id":'$ID'}'); DBN=$(echo "$DB" | jq -r .data.name)
   api POST /domains/$ID/mailboxes '{"local_part":"hello","password":"a good mailbox pass","quota_mb":50}' >/dev/null
   SFTP_PW=$(api POST /domains/$ID/sftp | jq -r .data.sftp_password)
+  api POST /domains/$ID/files/directories '{"path":"members"}' >/dev/null
+  api PUT /domains/$ID/files/content '{"path":"members/index.html","create":true,"contents":"members-only"}' >/dev/null
+  api POST /domains/$ID/protected '{"path":"members","username":"bob","password":"a good folder pass"}' >/dev/null
   api PATCH /domains/$ID '{"ssl_enabled":true,"force_https":true}' >/dev/null
   agent
   check "panel: the database password it showed opens the database"         'mariadb -u "$(echo "$DB" | jq -r .data.user)" -p"$(echo "$DB" | jq -r .data.password)" -e "USE $DBN"'
   check "panel: the mailbox password works in Dovecot"                      'doveadm auth test hello@$D "a good mailbox pass" | grep -q "auth succeeded"'
   check "panel: the SFTP password it showed signs in"                       'echo "ls" | sftp_as $W "$SFTP_PW"'
+  check "panel: a folder protected there asks for the login typed there"    '[ "$(curl -sk -o /dev/null -w "%{http_code}" --resolve $D:443:127.0.0.1 https://$D/members/)" = 401 ] && [ "$(curl -sk -u "bob:a good folder pass" --resolve $D:443:127.0.0.1 https://$D/members/)" = members-only ]'
   check "panel: HTTPS is on after ticking the box"                          '[ "$(curl -sk --resolve $D:443:127.0.0.1 https://$D/)" = "from-panel $W" ]'
   agent
   check "panel: the site's access log arrives"                              'api GET /domains/$ID/logs | jq -r .data.access | grep -q "GET / "'
