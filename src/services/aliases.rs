@@ -34,17 +34,22 @@ pub fn list(cx: Cx, actor: &Actor, domain_id: i64) -> Res<(Domain, Vec<Alias>)> 
     Ok((domain, rows))
 }
 
-/// A name can be on this server once, as a site or as an alias.
-pub fn taken(cx: Cx, name: &str) -> Res<bool> {
-    Ok(db::exists(cx.db, "SELECT 1 FROM domains WHERE name = ?", [name])? || db::exists(cx.db, "SELECT 1 FROM domain_aliases WHERE name = ?", [name])?)
+/// A name can be on this server once, as a site or as an alias, and never the panel's own address.
+pub fn check_free(cx: Cx, name: &str) -> Res<()> {
+    let panel = cx.app.cfg.origin.split_once("://").map(|(_, host)| host.split(':').next().unwrap_or_default().to_lowercase()).unwrap_or_default();
+    if panel == name || panel == format!("www.{name}") {
+        return invalid("That name is the address of this panel.");
+    }
+    if db::exists(cx.db, "SELECT 1 FROM domains WHERE name = ?", [name])? || db::exists(cx.db, "SELECT 1 FROM domain_aliases WHERE name = ?", [name])? {
+        return http(409, "That domain is already on this server.");
+    }
+    Ok(())
 }
 
 pub fn create(cx: Cx, actor: &Actor, domain_id: i64, input: &Input) -> Res<(Domain, Alias)> {
     let domain = writable_domain_for(cx, &actor.user, domain_id)?;
     let name = v::domain_name(&v::s(input.get("name")))?;
-    if taken(cx, &name)? {
-        return http(409, "That domain is already on this server.");
-    }
+    check_free(cx, &name)?;
     if db::count(cx.db, "SELECT COUNT(*) FROM domain_aliases WHERE domain_id = ?", [domain.id])? >= MAX_ALIASES {
         return invalid(format!("A site can have at most {MAX_ALIASES} aliases."));
     }

@@ -228,7 +228,8 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
         .iter()
         .map(|p| {
             let delete = (!locked).then(|| post_button(rq, &format!("{base}/protected/{}/delete", p.id), "Remove", Btn { cls: "danger", confirm: "Remove the login from this folder? Everyone can open it again.", ..Btn::default() }));
-            html!(r#"<div class="line"><span class="mono" translate="no">/{}</span><i class="lead"></i><span class="mono" translate="no">{}</span><span>{}</span></div>"#, p.path, p.username, delete)
+            let state = if p.active { html!(r#"<em class="pill lime">protected</em>"#) } else { html!(r#"<em class="pill">waiting for the agent</em>"#) };
+            html!(r#"<div class="line"><span class="mono" translate="no">/{}</span> {}<i class="lead"></i><span class="mono" translate="no">{}</span><span>{}</span></div>"#, p.path, state, p.username, delete)
         })
         .collect();
     let folder_form = (!locked).then(|| {

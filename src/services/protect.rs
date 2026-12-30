@@ -18,19 +18,27 @@ pub struct Protected {
     pub path: String,
     pub username: String,
     pub created_at: i64,
+    /// The agent reported that nginx asks for the login. False until then, and for a folder that was just set.
+    pub active: bool,
 }
 
 fn map(r: &Row) -> rusqlite::Result<Protected> {
-    Ok(Protected { id: r.get("id")?, path: r.get("path")?, username: r.get("username")?, created_at: r.get("created_at")? })
+    Ok(Protected { id: r.get("id")?, path: r.get("path")?, username: r.get("username")?, created_at: r.get("created_at")?, active: false })
 }
 
 pub fn serialize(p: &Protected, domain: &Domain) -> Value {
-    json!({ "id": p.id, "domain_id": domain.id, "path": format!("/{}", p.path), "username": p.username, "created_at": iso(p.created_at) })
+    json!({ "id": p.id, "domain_id": domain.id, "path": format!("/{}", p.path), "username": p.username, "active": p.active, "created_at": iso(p.created_at) })
 }
 
 pub fn list(cx: Cx, actor: &Actor, domain_id: i64) -> Res<(Domain, Vec<Protected>)> {
     let domain = domain_for(cx, &actor.user, domain_id)?;
-    let rows = db::all(cx.db, "SELECT * FROM protected_dirs WHERE domain_id = ? ORDER BY path", [domain.id], map)?;
+    let mut rows = db::all(cx.db, "SELECT * FROM protected_dirs WHERE domain_id = ? ORDER BY path", [domain.id], map)?;
+    // The agent lists what nginx really protects; the customer must not take a failed job for a locked door.
+    let report: Value = serde_json::from_str(&std::fs::read_to_string(cx.app.cfg.status_dir.join("protect.json")).unwrap_or_default()).unwrap_or_default();
+    let live: Vec<&str> = report[&domain.name].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    for row in &mut rows {
+        row.active = live.contains(&row.path.as_str());
+    }
     Ok((domain, rows))
 }
 

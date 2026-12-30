@@ -840,6 +840,12 @@ fn protected_folders_send_a_sealed_login_to_the_agent() {
     let page = alice.get(&format!("/domains/{id}")).text;
     assert!(page.contains(">/shop/admin<") && page.contains(">bob<"), "{page}");
 
+    // "protected" only once the agent says nginx does it.
+    assert!(page.contains("waiting for the agent") && !page.contains(">protected<"));
+    std::fs::create_dir_all(site.dir.join("status")).unwrap();
+    std::fs::write(site.dir.join("status/protect.json"), r#"{"alice-shop.com":["shop/admin"]}"#).unwrap();
+    assert_eq!(alice.get(&format!("/domains/{id}")).text.matches(">protected<").count(), 1);
+
     // Protecting the folder again replaces its login instead of adding a second one.
     alice.post(&url, &[("path", "shop/admin"), ("username", "eve"), ("password", "another folder pass")]);
     assert_eq!(site.count("SELECT COUNT(*) FROM protected_dirs WHERE username = 'eve'"), 1);
@@ -896,4 +902,26 @@ fn aliases_add_names_to_the_vhost_and_stay_unique_on_the_server() {
     alice.post(&format!("{url}/1/delete"), &[]);
     let conf = site.generated("nginx").into_iter().find(|f| f.0 == "alice-shop.com.conf").unwrap().1;
     assert!(conf.contains("server_name alice-shop.com www.alice-shop.com a-second-name.org www.a-second-name.org;"), "{conf}");
+}
+
+#[test]
+fn the_panels_own_address_cannot_become_a_site_or_an_alias() {
+    let site = site_with(|cfg| {
+        cfg.trust_proxy = true;
+        cfg.origin = "https://panel.example.com".into();
+    });
+    site.user("root", "admin");
+    let origin = Some("https://panel.example.com");
+    let proxy: &[(&str, &str)] = &[("host", "panel.example.com"), ("x-forwarded-proto", "https")];
+    let mut root = site.client();
+    assert_eq!(root.send("POST", "/login", Some(&[("username", "root"), ("password", "root long password!")]), origin, proxy).status, 303);
+    root.send("GET", "/domains", None, None, proxy);
+    let csrf = root.csrf.clone();
+    for (url, name) in [("/domains", "panel.example.com"), ("/domains", "shop.example.com"), ("/domains/1/aliases", "panel.example.com"), ("/domains/1/aliases", "fine.example.com")] {
+        root.send("POST", url, Some(&[("_csrf", &csrf), ("name", name), ("php_version", "8.3")]), origin, proxy);
+    }
+    assert_eq!(site.count("SELECT COUNT(*) FROM domains WHERE name = 'shop.example.com'"), 1);
+    assert_eq!(site.count("SELECT COUNT(*) FROM domains"), 1);
+    assert_eq!(site.count("SELECT COUNT(*) FROM domain_aliases WHERE name = 'fine.example.com'"), 1);
+    assert_eq!(site.count("SELECT COUNT(*) FROM domain_aliases"), 1);
 }

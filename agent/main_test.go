@@ -894,6 +894,9 @@ func TestProtect(t *testing.T) {
 		t.Errorf("ran %q", *calls)
 	}
 	conf, _ := os.ReadFile(a.ProtectConf)
+	if report, _ := os.ReadFile(filepath.Join(a.StatusDir, "protect.json")); string(report) != `{"example.com":["shop/admin.v2","shop",""]}` {
+		t.Errorf("report for the panel: %s", report)
+	}
 	deep, shallow, acme, whole := strings.Index(string(conf), `"~^example\.com/shop/admin\.v2(/|$)" "Restricted";`), strings.Index(string(conf), `"~^example\.com/shop(/|$)" "Restricted";`), strings.Index(string(conf), `"~^example\.com/\.well-known/acme-challenge/" off;`), strings.Index(string(conf), `"~^example\.com/" "Restricted";`)
 	if deep < 0 || !(deep < shallow && shallow < acme && acme < whole) {
 		t.Errorf("order of patterns is wrong (%d %d %d %d):\n%s", deep, shallow, acme, whole, conf)
@@ -914,13 +917,16 @@ func TestProtect(t *testing.T) {
 	if now, _ := os.ReadFile(a.ProtectConf); string(now) != string(conf) {
 		t.Errorf("a refused config replaced the working one")
 	}
+	if report, _ := os.ReadFile(filepath.Join(a.StatusDir, "protect.json")); !strings.Contains(string(report), `"shop",`) {
+		t.Errorf("the report must keep saying what nginx really does: %s", report)
+	}
 	run = run0
 	a.bad = map[string]string{}
 	for _, p := range []string{"shop/admin.v2", ""} {
 		job("5.json", `{"action":"delete","domain":"example.com","path":"`+p+`"}`)
 	}
-	if exists(a.ProtectConf) {
-		t.Errorf("nothing is protected any more, the file should be gone")
+	if report, _ := os.ReadFile(filepath.Join(a.StatusDir, "protect.json")); exists(a.ProtectConf) || string(report) != "{}" {
+		t.Errorf("nothing is protected any more, the file should be gone; report %s", report)
 	}
 
 	n := len(*calls)
@@ -951,6 +957,11 @@ func TestAliasesGetIntoTheCertificate(t *testing.T) {
 	a, calls := setup(t, nil)
 	cert := filepath.Join(a.LEDir, "live", "example.com", "fullchain.pem")
 	put(t, cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	withAlias := strings.ReplaceAll(string(golden(t, "ssl.conf")), "www.example.com;", "www.example.com example.net www.example.net;")
+	if err := a.applyVhost("example.com", []byte(withAlias)); err != nil || ran(calls, "certbot") {
+		t.Fatalf("a certificate certbot does not manage is the admin's and stays: %v %q", err, *calls)
+	}
+	put(t, filepath.Join(a.LEDir, "renewal", "example.com.conf"), nil)
 	if !certMatches(cert, []string{"example.com", "www.example.com"}) || certMatches(cert, []string{"example.com", "www.example.com", "example.net"}) || certMatches(cert, []string{"example.com"}) {
 		t.Fatal("certMatches must want exactly the certificate's names")
 	}
@@ -969,7 +980,6 @@ func TestAliasesGetIntoTheCertificate(t *testing.T) {
 		return run0(stdin, name, args...)
 	}
 	defer func() { run = run0 }()
-	withAlias := strings.ReplaceAll(ssl, "www.example.com;", "www.example.com example.net www.example.net;")
 	if err := a.applyVhost("example.com", []byte(withAlias)); err != nil {
 		t.Fatal(err)
 	}

@@ -47,7 +47,7 @@ grep -E '^(KeyTable|SigningTable|Socket) ' /src/README.md >> /etc/opendkim.conf
 cat > /usr/local/bin/certbot <<'S'
 #!/bin/sh
 while [ $# -gt 0 ]; do case "$1" in -d) [ -z "${d:-}" ] && d="$2"; san="${san:+$san,}DNS:$2";; --config-dir) c="$2";; esac; shift; done
-mkdir -p "${c:-/etc/letsencrypt}/live/$d" && cd "${c:-/etc/letsencrypt}/live/$d" && openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$d" -addext "subjectAltName=$san" -keyout privkey.pem -out fullchain.pem 2>/dev/null
+mkdir -p "${c:-/etc/letsencrypt}/live/$d" && cd "${c:-/etc/letsencrypt}/live/$d" && openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$d" -addext "subjectAltName=$san" -keyout privkey.pem -out fullchain.pem 2>/dev/null && mkdir -p ../../renewal && touch ../../renewal/$d.conf
 S
 chmod 755 /usr/local/bin/certbot
 
@@ -56,7 +56,8 @@ SEALED="v1.IEcX7qdy1-pSp2wZ.XB-5yFujNh2v7sx0JZai3Q.zPcn6Ezp6CLHjLQ"; PLAIN="Abc-
 DAY=$(date +%F)
 site_user() { printf 'wn-%s' "$(printf %s "$1" | sha256sum | cut -c1-12)"; }
 U=$(site_user example.com); O=$(site_user other.com)
-agent() { PANEL_SECRET=test /agent -once >>/tmp/agent.log 2>&1; }
+# The services reload in the background, so every run is followed by a short wait.
+agent() { PANEL_SECRET=test /agent -once >>/tmp/agent.log 2>&1; sleep 2; }
 
 mkdir -p $G/nginx $G/cron $G/databases $G/sftp $G/mail $G/forwards $G/restore $G/removed $G/protect
 for d in example.com other.com; do
@@ -160,7 +161,7 @@ if [ -f /panel ]; then
   install -m 755 /panel /usr/local/bin/webnoobs-panel
   chown -R webnoobs: /var/lib/webnoobs; chown webnoobs: $V
   as_panel() { su -s /bin/sh webnoobs -c "cd /var/lib/webnoobs && umask 027 && PANEL_DATA_DIR=/var/lib/webnoobs PANEL_VHOSTS_ROOT=$V PANEL_STATUS_DIR=$S webnoobs-panel $*"; }
-  agent() { /agent -once -key /var/lib/webnoobs/secret.key >>/tmp/agent.log 2>&1; }
+  agent() { /agent -once -key /var/lib/webnoobs/secret.key >>/tmp/agent.log 2>&1; sleep 2; }
   TEMP_PW=$(as_panel create-admin admin admin@example.com | sed -n 's/^Temporary password: //p')
   as_panel serve >/tmp/panel.log 2>&1 &
   for i in 1 2 3 4 5 6 7 8 9 10; do curl -s -o /dev/null $P/login && break; sleep 1; done
@@ -190,10 +191,11 @@ if [ -f /panel ]; then
   check "panel: the database password it showed opens the database"         'mariadb -u "$(echo "$DB" | jq -r .data.user)" -p"$(echo "$DB" | jq -r .data.password)" -e "USE $DBN"'
   check "panel: the mailbox password works in Dovecot"                      'doveadm auth test hello@$D "a good mailbox pass" | grep -q "auth succeeded"'
   check "panel: the SFTP password it showed signs in"                       'echo "ls" | sftp_as $W "$SFTP_PW"'
+  check "panel: the folder shows as protected once nginx does it"           '[ "$(api GET /domains/$ID/protected | jq -r ".data[0].active")" = true ]'
   check "panel: a folder protected there asks for the login typed there"    '[ "$(curl -sk -o /dev/null -w "%{http_code}" --resolve $D:443:127.0.0.1 https://$D/members/)" = 401 ] && [ "$(curl -sk -u "bob:a good folder pass" --resolve $D:443:127.0.0.1 https://$D/members/)" = members-only ]'
   check "panel: HTTPS is on after ticking the box"                          '[ "$(curl -sk --resolve $D:443:127.0.0.1 https://$D/)" = "from-panel $W" ]'
   agent
-  AID=$(api POST /domains/$ID/aliases '{"name":"shop-alias.example.org"}' | jq -r .data.id); agent; sleep 1   # nginx reloads in the background
+  AID=$(api POST /domains/$ID/aliases '{"name":"shop-alias.example.org"}' | jq -r .data.id); agent
   san() { openssl x509 -in /etc/letsencrypt/live/$D/fullchain.pem -noout -ext subjectAltName; }
   check "panel: an alias shows the same site, and the certificate covers it" '[ "$(curl -sk --resolve www.shop-alias.example.org:443:127.0.0.1 https://www.shop-alias.example.org/)" = "from-panel $W" ] && san | grep -q "DNS:www.shop-alias.example.org"'
   api DELETE /domains/$ID/aliases/$AID >/dev/null; agent
