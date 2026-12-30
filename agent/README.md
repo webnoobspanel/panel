@@ -73,11 +73,22 @@ userdb passwd-file {
 mail_driver = maildir
 mail_home = /var/vmail/%{user | domain}/%{user | username}
 mail_path = ~/Maildir
-mail_inbox_path =
+mail_inbox_path = ~/Maildir
 mail_plugins {
   quota = yes
 }
 quota "User quota" {
+}
+service lmtp {
+  unix_listener /var/spool/postfix/private/dovecot-lmtp {
+    mode = 0600
+    user = postfix
+    group = postfix
+  }
+}
+# Debian's 20-lmtp.conf cuts the domain off; mailboxes here are full addresses.
+protocol lmtp {
+  auth_username_format = %{user | lower}
 }
 ```
 
@@ -164,16 +175,18 @@ domain=$(jq -r .domain) && curl -fsS -d "host=$domain" https://monitoring.intern
 `go test` runs the agent against stand-ins. `e2e.sh` runs it against the real
 nginx, PHP-FPM, MariaDB, Postfix and cron in a throwaway Debian 13 container
 and checks the result from the outside (a page served by PHP as the site's own
-account, a database login, ACLs, backup and restore, an SFTP login, a mailbox login, …):
+account, a database login, ACLs, backup and restore, an SFTP login, a delivered and signed mail, …):
 
 ```sh
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/webnoobs-agent .
 docker run --rm -v "$PWD:/src:ro" -v /tmp/webnoobs-agent:/agent:ro debian:13 sh /src/e2e.sh
 ```
 
-sshd and Dovecot are configured there from the blocks in this README, so those
-are checked too. Not covered: real certificates (they need a public name; a
-self-signed stand-in is used), OpenDKIM, and mail actually being delivered.
+sshd, Dovecot, Postfix and OpenDKIM are configured there from the blocks in
+this README, so those are checked too: a mail is delivered into a mailbox with
+the domain's DKIM signature, and forwards and the catch-all send mail on. Not
+covered: real certificates (they need a public name; a self-signed stand-in is
+used) and anything that needs systemd (a small script stands in for `systemctl`).
 
 ## Not covered (compared with Plesk)
 

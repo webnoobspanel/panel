@@ -9,7 +9,7 @@
 # per check and exits non-zero if any failed.
 set -u
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq >/dev/null && apt-get install -y -qq nginx php8.4-fpm php8.4-mysql mariadb-server postfix acl cron curl openssl gzip procps openssh-server openssh-client sshpass dovecot-core >/dev/null 2>&1 || { echo "FAIL install"; exit 1; }
+apt-get update -qq >/dev/null && apt-get install -y -qq nginx php8.4-fpm php8.4-mysql mariadb-server postfix acl cron curl openssl gzip procps openssh-server openssh-client sshpass dovecot-core dovecot-lmtpd opendkim >/dev/null 2>&1 || { echo "FAIL install"; exit 1; }
 
 # Containers have no systemd: map the two things the agent asks of it onto the init scripts.
 cat > /usr/local/bin/systemctl <<'S'
@@ -35,6 +35,11 @@ useradd --system --user-group --home-dir /var/vmail --create-home vmail
 sed -i 's/^!include auth-system.conf.ext/#&/' /etc/dovecot/conf.d/10-auth.conf
 sed -n '/^# \/etc\/dovecot\/conf.d\/99-webnoobs.conf/,/^```/p' /src/README.md | grep -v '^```' > /etc/dovecot/conf.d/99-webnoobs.conf
 
+# Postfix and OpenDKIM, set up from the README's lines too.
+grep -E '^(virtual_[a-z_]+|smtpd_milters|non_smtpd_milters) *=' /src/README.md | while read -r line; do postconf -e "$line"; done
+postconf -e maillog_file=/var/log/postfix.log
+grep -E '^(KeyTable|SigningTable|Socket) ' /src/README.md >> /etc/opendkim.conf
+
 # Let's Encrypt needs a public name. This stand-in issues a self-signed certificate where certbot would put the real one.
 cat > /usr/local/bin/certbot <<'S'
 #!/bin/sh
@@ -48,7 +53,7 @@ SEALED="v1.IEcX7qdy1-pSp2wZ.XB-5yFujNh2v7sx0JZai3Q.zPcn6Ezp6CLHjLQ"; PLAIN="Abc-
 DAY=$(date +%F)
 site_user() { printf 'wn-%s' "$(printf %s "$1" | sha256sum | cut -c1-12)"; }
 U=$(site_user example.com); O=$(site_user other.com)
-agent() { PANEL_SECRET=test /agent -once -dkim-user "" >>/tmp/agent.log 2>&1; }
+agent() { PANEL_SECRET=test /agent -once >>/tmp/agent.log 2>&1; }
 
 mkdir -p $G/nginx $G/cron $G/databases $G/sftp $G/mail $G/forwards $G/restore $G/removed
 for d in example.com other.com; do
@@ -82,9 +87,18 @@ check "SFTP login works and lands in the site's folder"                    'echo
 check "SFTP cannot reach the other site"                                  '! echo "ls $V/other.com/httpdocs" | sftp_as $U'
 check "the SFTP password opens no shell"                                  '! sshpass -p "$PLAIN" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null $U@127.0.0.1 id | grep -q uid'
 check "mailbox is in the Dovecot passwd file, hashed"                     'grep -q "^info@example.com:{SHA512-CRYPT}\\\$6\\\$" /etc/webnoobs/mail/passwd'
+service postfix start >/dev/null 2>&1   # first, it creates the folder for Dovecot's delivery socket
 dovecot >/dev/null 2>&1; sleep 1
 check "Dovecot accepts the mailbox password and no other"                 'doveadm auth test info@example.com "$PLAIN" | grep -q "auth succeeded" && doveadm auth test info@example.com wrong | grep -q "auth failed"'
 check "Dovecot enforces the mailbox quota (100 MB)"                       'doveadm quota get -u info@example.com | grep -q "STORAGE *0 *102400 "'
+mkdir -p /run/opendkim && chown opendkim: /run/opendkim; opendkim -x /etc/opendkim.conf 2>/tmp/opendkim.err; postfix reload >/dev/null 2>&1
+mail_to() { printf 'From: info@example.com\nTo: %s\nSubject: %s\n\nhello\n' "$1" "$2" | sendmail -f info@example.com "$1"; }
+mail_to info@example.com to-the-mailbox; mail_to sales@example.com to-a-forward; mail_to nobody@example.com to-the-catch-all
+for i in 1 2 3 4 5 6 7 8 9 10; do grep -qs to-the-mailbox /var/vmail/example.com/info/Maildir/new/* && grep -q "orig_to=<nobody@example.com>" /var/log/postfix.log && break; sleep 1; done
+check "mail to the mailbox is delivered into its Maildir"                 'grep -l "Subject: to-the-mailbox" /var/vmail/example.com/info/Maildir/new/*'
+check "outgoing mail carries the domain's DKIM signature"                 'grep -A3 "^DKIM-Signature:" /var/vmail/example.com/info/Maildir/new/* | tr -d "\n\t " | grep -q "d=example.com;s=wn;"'
+check "a forward sends the mail on"                                       'grep -q "to=<boss@example.org>, orig_to=<sales@example.com>" /var/log/postfix.log'
+check "the catch-all takes an unknown address, not the mailbox's mail"    'grep -q "to=<all@example.org>, orig_to=<nobody@example.com>" /var/log/postfix.log && ! grep -q "to=<all@example.org>, orig_to=<info@example.com>" /var/log/postfix.log'
 check "Postfix maps were built"                                           '[ -s /etc/webnoobs/mail/mailboxes.db ] && [ -s /etc/webnoobs/mail/forwards.db ]'
 check "catch-all spares the mailbox"                                      'grep -qx "info@example.com info@example.com" /etc/webnoobs/mail/forwards && grep -qx "@example.com all@example.org" /etc/webnoobs/mail/forwards'
 check "DKIM key and DNS record exist"                                     'openssl rsa -in /etc/webnoobs/mail/dkim/example.com.key -check -noout && grep -q "^v=DKIM1; k=rsa; p=MIIB" $S/dkim/example.com.txt'
@@ -126,5 +140,5 @@ check "SFTP off: account locked and out of the group"                     'passw
 check "the dropped database and its backups are gone from the list"       '! mariadb -e "USE alice_shop" && [ ! -e $S/backups/db/alice_shop.json ]'
 check "still no failed job"                                               '! ls $G/*/*.failed'
 
-[ $fails -eq 0 ] || { echo "--- agent log ---"; cat /tmp/agent.log; }
+[ $fails -eq 0 ] || { echo "--- agent log ---"; cat /tmp/agent.log; echo "--- mail log ---"; tail -30 /var/log/postfix.log; cat /tmp/opendkim.err; doveadm log errors | tail -5; }
 echo "$fails check(s) failed"; [ $fails -eq 0 ]
