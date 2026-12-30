@@ -68,3 +68,18 @@ Exit 0 means done, anything else marks the job failed.
 # /etc/webnoobs/plugins/on-domain-applied: tell the monitoring about new sites
 domain=$(jq -r .domain) && curl -fsS -d "host=$domain" https://monitoring.internal/watch
 ```
+
+## Not covered (compared with Plesk)
+
+The agent applies everything the panel can express today. These Plesk
+features have no built-in support; each is a job plugin away, and the panel
+has no pages for them yet:
+
+| Feature | Status |
+|---|---|
+| DNS zones | Not managed. Customers keep DNS at their registrar (see the main README) |
+| FTP / SSH accounts | None. Files are edited in the panel's file manager |
+| Per-site system users | All sites run as the one web user (`-web-user`). Each has its own PHP-FPM pool locked to its folder with `open_basedir`, but there is no Unix-level separation |
+| Cron jobs, backups and restore | None. Removed sites are archived once; there are no scheduled backups |
+| Firewall, fail2ban, statistics, webmail, spam filter, DKIM signing | Install and configure on the host yourself |
+| App installers (WordPress toolkit), Git deploy, Docker | None |
