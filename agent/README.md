@@ -15,6 +15,10 @@ Needs on the host (Debian 12+): `nginx`, `php8.x-fpm`, `certbot`, `mariadb-serve
 (root over the unix socket), `openssl`, `tar`, and for mail `postfix` + `dovecot`.
 `webnoobs-agent -h` lists every path flag. `-once` runs a single pass.
 
+To test panel and agent together (Linux; nginx, certbot and mysql are replaced
+by stand-ins): `WN_AGENT=$PWD/agent/webnoobs-agent cargo test --test agent`
+from the repository root.
+
 ## What it does
 
 | Input from the panel | Action |
