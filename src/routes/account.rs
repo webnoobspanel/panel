@@ -8,7 +8,8 @@ use crate::services::{audit, tokens};
 use crate::session::{self, revoke_user_sessions};
 use crate::sys::{format_date, now, time_ago};
 use crate::validate as v;
-use crate::views::{csrf_field, page_head, post_button, text, Btn, Head};
+use crate::i18n::tr;
+use crate::views::{csrf_field, page_head, post_button, t, text, Btn, Head};
 use crate::{html, Rq, Stage};
 use rusqlite::params;
 
@@ -25,7 +26,7 @@ fn password_form(rq: &Rq, forced: bool) -> Html {
     <div class="actions"><button class="button primary" type="submit">Update password</button></div>
   </form>"#,
         csrf_field(rq),
-        if forced { "Choose your own password" } else { "Change password" },
+        tr(if forced { "Choose your own password" } else { "Change password" }),
         rq.user().username
     )
 }
@@ -71,7 +72,7 @@ fn two_factor_section(rq: &Rq) -> Res<Html> {
             html!(
                 r#"<ol class="steps">
           <li>Open an authenticator app (1Password, Aegis, Google Authenticator…) and add an account with this key:
-            <p><code class="secret big" id="totp-secret">{}</code> <button class="button small secondary" type="button" data-copy="totp-secret">Copy</button></p>
+            <p><code class="secret big" id="totp-secret">{}</code> <button class="button small secondary" type="button" data-copy="totp-secret" data-copied="Copied">Copy</button></p>
             <p class="hint">On a phone you can <a href="{}">open it in your app directly</a>. Time-based, 6 digits, 30 seconds.</p>
           </li>
           <li>Type the 6-digit code it shows to finish.</li>
@@ -116,7 +117,7 @@ fn sessions_section(rq: &Rq) -> Res<Html> {
               <td class="mono nowrap">{}</td>
               <td class="right">{}</td>
             </tr>"#,
-                if agent.is_empty() { "Unknown browser" } else { agent },
+                if agent.is_empty() { tr("Unknown browser") } else { agent.clone() },
                 ip,
                 time_ago(*created_at),
                 time_ago(*last_seen),
@@ -163,7 +164,7 @@ fn api_tokens_section(rq: &Rq) -> Res<Html> {
                     t.name,
                     t.prefix,
                     if t.allowed_ips.is_empty() { html!(r#"<span class="muted">any</span>"#) } else { html!("{}", t.allowed_ips.join(", ")) },
-                    t.expires_at.map(format_date).unwrap_or_else(|| "never".into()),
+                    t.expires_at.map(format_date).unwrap_or_else(|| tr("never")),
                     match t.last_used_at {
                         Some(at) => html!(r#"{} <span class="muted">{}</span>"#, time_ago(at), t.last_used_ip),
                         None => html!("never"),
@@ -223,7 +224,7 @@ fn index(rq: &Rq) -> Res<Resp> {
       </div>
       {}
       {}"#,
-        page_head("Account", Head { intro: Some(html!(r#"Signed in as <span class="mono lime">{}</span> · {}"#, user.username, user.email)), ..Head::default() }),
+        page_head(t("Account"), Head { intro: Some(html!(r#"Signed in as <span class="mono lime">{}</span> · {}"#, user.username, user.email)), ..Head::default() }),
         password_form(rq, false),
         two_factor_section(rq)?,
         sessions_section(rq)?,
@@ -242,13 +243,13 @@ fn create_token(rq: &Rq) -> Res<Resp> {
       <section class="card secret-card">
         <dl class="facts">
           <dt>Name</dt><dd>{}</dd>
-          <dt>Token</dt><dd><code class="secret" id="api-token">{}</code> <button class="button small secondary" type="button" data-copy="api-token">Copy</button></dd>
+          <dt>Token</dt><dd><code class="secret" id="api-token">{}</code> <button class="button small secondary" type="button" data-copy="api-token" data-copied="Copied">Copy</button></dd>
           <dt>Use it as</dt><dd class="mono">Authorization: Bearer {}…</dd>
         </dl>
         <div class="actions"><a class="button primary" href="/account#api">I saved it</a></div>
       </section>"#,
         page_head(
-            "API token created",
+            t("API token created"),
             Head {
                 kicker: Some(html!(r#"<a href="/account#api">Account</a> / API tokens"#)),
                 intro: text("Copy it now. Only a hash is stored, so this is the only time you will see it. It has the same permissions as your account."),
@@ -303,12 +304,12 @@ fn confirm_two_factor(rq: &Rq) -> Res<Resp> {
       <section class="card secret-card">
         <ul class="codes mono" id="recovery-codes">{}</ul>
         <div class="actions">
-          <button class="button secondary" type="button" data-copy="recovery-codes">Copy all</button>
+          <button class="button secondary" type="button" data-copy="recovery-codes" data-copied="Copied">Copy all</button>
           <a class="button primary" href="/account">I saved them</a>
         </div>
       </section>"#,
         page_head(
-            "2FA is on.",
+            t("2FA is on."),
             Head { intro: text("Save these recovery codes somewhere safe, like a password manager. Each one works once if you lose your phone. They will not be shown again."), ..Head::default() }
         ),
         items
@@ -344,7 +345,7 @@ pub fn register(r: &mut Routes) {
             r#"
       {}
       <div class="narrow-form">{}</div>"#,
-            page_head("New password, please.", Head { intro: text("You signed in with a temporary password. Pick your own before going any further."), ..Head::default() }),
+            page_head(t("New password, please."), Head { intro: text("You signed in with a temporary password. Pick your own before going any further."), ..Head::default() }),
             password_form(rq, true)
         );
         rq.page("Change password", "account", body)

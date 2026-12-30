@@ -8,14 +8,15 @@ use crate::services::domains::{self, Domain};
 use crate::session::User;
 use crate::sys::format_date;
 use crate::validate::Input;
-use crate::views::{csrf_field, page_head, post_button, text, Btn, Head};
+use crate::i18n::tr;
+use crate::views::{csrf_field, page_head, post_button, t, text, Btn, Head};
 use crate::{html, Rq};
 use serde_json::json;
 
 pub fn domain_tabs(domain: &Domain, active: &str) -> Html {
     let tabs: Vec<Html> = [("", "Settings", "settings"), ("/mail", "Mail", "mail"), ("/files", "Files", "files")]
         .iter()
-        .map(|(suffix, label, key)| html!(r#"<a href="/domains/{}{}"{}>{}</a>"#, domain.id, suffix, on(*key == active, r#" aria-current="page""#), label))
+        .map(|(suffix, label, key)| html!(r#"<a href="/domains/{}{}"{}>{}</a>"#, domain.id, suffix, on(*key == active, r#" aria-current="page""#), tr(label)))
         .collect();
     html!(
         r#"<nav class="tabs" aria-label="Domain sections">
@@ -93,7 +94,7 @@ fn index(rq: &Rq) -> crate::error::Res<Resp> {
         {}
       </section>"#,
         page_head(
-            "Domains",
+            t("Domains"),
             Head {
                 intro: text("Each domain gets a web root, PHP, HTTPS and mailboxes. DNS stays with your registrar."),
                 actions: Some(html!(r#"<a class="button primary" href="/domains/new">Add a domain</a>"#)),
@@ -135,7 +136,7 @@ fn new(rq: &Rq) -> crate::error::Res<Resp> {
         </label>
         <div class="actions"><button class="button primary" type="submit">Add domain</button><a class="button secondary" href="/domains">Cancel</a></div>
       </form>"#,
-        page_head("Add a domain", Head { kicker: Some(html!(r#"<a href="/domains">Domains</a> / new"#)), intro: text(&intro), ..Head::default() }),
+        page_head(t("Add a domain"), Head { kicker: Some(html!(r#"<a href="/domains">Domains</a> / new"#)), intro: text(&intro), ..Head::default() }),
         csrf_field(rq),
         owner_field,
         php_options(DEFAULT_PHP)

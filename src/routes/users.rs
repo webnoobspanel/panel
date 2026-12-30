@@ -5,7 +5,8 @@ use crate::http::Resp;
 use crate::services::users;
 use crate::sys::{now, time_ago};
 use crate::validate::Input;
-use crate::views::{csrf_field, page_head, post_button, text, Btn, Head};
+use crate::i18n::tr;
+use crate::views::{csrf_field, page_head, post_button, t, text, Btn, Head};
 use crate::{html, Rq};
 use serde_json::json;
 
@@ -16,12 +17,12 @@ fn one_time_password_page(rq: &Rq, title: &str, username: &str, password: &str) 
     <section class="card secret-card">
       <dl class="facts">
         <dt>Username</dt><dd class="mono">{}</dd>
-        <dt>Temporary password</dt><dd><code class="secret" id="tmp-secret">{}</code> <button class="button small secondary" type="button" data-copy="tmp-secret">Copy</button></dd>
+        <dt>Temporary password</dt><dd><code class="secret" id="tmp-secret">{}</code> <button class="button small secondary" type="button" data-copy="tmp-secret" data-copied="Copied">Copy</button></dd>
       </dl>
       <div class="actions"><a class="button primary" href="/users">Done</a></div>
     </section>"#,
         page_head(
-            title,
+            t(title),
             Head {
                 kicker: Some(html!(r#"<a href="/users">Users</a> / {}"#, username)),
                 intro: text("Send this to the user over a channel you trust. They must change it the first time they sign in, and it is not stored in plain text anywhere."),
@@ -36,14 +37,14 @@ fn one_time_password_page(rq: &Rq, title: &str, username: &str, password: &str) 
 
 fn index(rq: &Rq) -> Res<Resp> {
     let rows = users::list(rq.cx, &rq.actor())?;
-    let t = now();
+    let at = now();
     let me = rq.user().id;
-    let pill = |cls: &str, label: &str| html!(r#"<em class="pill {}">{}</em>"#, cls, label);
+    let pill = |cls: &str, label: &str| html!(r#"<em class="pill {}">{}</em>"#, cls, tr(label));
 
     let body_rows: Vec<Html> = rows
         .iter()
         .map(|u| {
-            let locked = u.locked_until > t;
+            let locked = u.locked_until > at;
             let base = format!("/users/{}", u.id);
             let actions = if u.id == me {
                 html!(r#"<a class="button small secondary" href="/account">You</a>"#)
@@ -93,7 +94,7 @@ fn index(rq: &Rq) -> Res<Resp> {
                 u.domain_count.unwrap_or(0),
                 limit,
                 if u.totp_enabled { pill("lime", "on") } else { pill("red", "off") },
-                u.last_login_at.map(time_ago).unwrap_or_else(|| "never".into()),
+                u.last_login_at.map(time_ago).unwrap_or_else(|| tr("never")),
                 if u.disabled { pill("red", "suspended") } else if locked { pill("red", "locked") } else { pill("", "active") },
                 actions
             )
@@ -126,7 +127,7 @@ fn index(rq: &Rq) -> Res<Resp> {
         <p class="hint">We generate a temporary password and show it once. The user has to replace it at first sign-in.</p>
         <div class="actions"><button class="button primary" type="submit">Create user</button></div>
       </form>"#,
-        page_head("Users", Head { intro: text("Admins manage the whole server. Customers only ever see their own domains, mail and databases."), ..Head::default() }),
+        page_head(t("Users"), Head { intro: text("Admins manage the whole server. Customers only ever see their own domains, mail and databases."), ..Head::default() }),
         body_rows,
         csrf_field(rq)
     );

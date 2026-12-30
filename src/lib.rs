@@ -11,6 +11,7 @@ pub mod error;
 pub mod files;
 pub mod html;
 pub mod http;
+pub mod i18n;
 pub mod provision;
 pub mod routes;
 pub mod services;
@@ -184,7 +185,7 @@ fn check_host(cfg: &Config, req: &Req) -> Res<()> {
 }
 
 /// Where to send someone back to after a failed form: the page they came from, if it is ours.
-fn back_path(cfg: &Config, req: &Req) -> String {
+pub(crate) fn back_path(cfg: &Config, req: &Req) -> String {
     match req.header("referer").strip_prefix(expected_origin(cfg, req).as_str()) {
         Some(path) if path.starts_with('/') => path.to_string(),
         _ => "/".into(),
@@ -228,6 +229,10 @@ impl App {
     }
 
     pub fn handle(&self, mut req: Req) -> Resp {
+        // The API is for programs and always answers in English.
+        let api = req.path == "/api" || req.path.starts_with("/api/");
+        i18n::set(if api { "en" } else { i18n::pick(http::cookie(&req, "wn_lang").as_deref(), req.header("accept-language")) });
+
         let db = self.db();
         let cx = Cx { app: self, db: &db };
         let mut resp = match self.dispatch(cx, &mut req) {

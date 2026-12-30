@@ -46,12 +46,12 @@ pub fn format_date(ms: i64) -> String {
 
 pub fn time_ago(ms: i64) -> String {
     let s = (now() - ms + 500) / 1000;
-    match s {
+    crate::i18n::tr(&match s {
         s if s < 60 => "just now".into(),
         s if s < 3600 => format!("{} min ago", s / 60),
         s if s < 86_400 => format!("{} h ago", s / 3600),
         s => format!("{} d ago", s / 86_400),
-    }
+    })
 }
 
 pub fn format_bytes(n: u64) -> String {

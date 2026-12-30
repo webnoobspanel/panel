@@ -31,7 +31,12 @@ pub fn raw(value: impl Into<String>) -> Html {
 
 /// A fixed attribute or snippet from the source code, included only when `cond` holds.
 pub fn on(cond: bool, snippet: &'static str) -> Html {
-    Html(if cond { snippet.to_string() } else { String::new() })
+    // Snippets with text in them are translated like templates; a brace means it is not one.
+    Html(match cond {
+        true if snippet.contains('>') && !snippet.contains(['{', '}']) => crate::i18n::render(snippet, &[]),
+        true => snippet.to_string(),
+        false => String::new(),
+    })
 }
 
 pub trait Render {
@@ -95,9 +100,11 @@ impl<T: Render + ?Sized> fmt::Display for R<'_, T> {
 }
 
 /// `html!("<p>{}</p>", user_input)` — positional arguments only, each one escaped.
+/// Placeholders and arguments are counted when a template is rendered (debug builds),
+/// and the tests render every page. The text of the template is translated into the visitor's language (see i18n.rs).
 #[macro_export]
 macro_rules! html {
-    ($fmt:literal $(, $arg:expr)* $(,)?) => {
-        $crate::html::Html(format!($fmt $(, $crate::html::R(&$arg))*))
-    };
+    ($fmt:literal $(, $arg:expr)* $(,)?) => {{
+        $crate::html::Html($crate::i18n::render($fmt, &[$(&$arg as &dyn $crate::html::Render),*]))
+    }};
 }

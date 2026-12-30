@@ -74,7 +74,7 @@ Email the customer the temporary password (they must change it at first sign-in)
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/me` | token's user |
-| GET | `/server` | admin. Uptime, load, memory, versions |
+| GET | `/server` | admin. Uptime, load, memory, panel version |
 | GET, POST | `/users` | admin. POST: `username`, `email`, `role?`, `max_domains?`, `password?` |
 | GET, PATCH, DELETE | `/users/:id` | admin. PATCH: `email`, `max_domains` |
 | POST | `/users/:id/suspend`, `/unsuspend`, `/reset-password`, `/unlock` | admin |

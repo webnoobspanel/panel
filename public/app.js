@@ -17,7 +17,7 @@ document.addEventListener('click', async (event) => {
   try {
     await navigator.clipboard.writeText(text);
     const label = button.textContent;
-    button.textContent = 'Copied';
+    button.textContent = button.dataset.copied || 'Copied';
     setTimeout(() => { button.textContent = label; }, 1600);
   } catch {
     const range = document.createRange();

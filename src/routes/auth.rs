@@ -5,6 +5,7 @@ use crate::db;
 use crate::error::Res;
 use crate::html::Html;
 use crate::http::Resp;
+use crate::i18n::{self, tr};
 use crate::services::{audit, audit_as};
 use crate::sys::now;
 use crate::views::{bare, error_page, receipt, Receipt};
@@ -14,7 +15,7 @@ use rusqlite::params;
 const GENERIC_FAILURE: &str = "Wrong username or password, or too many attempts. Try again in a few minutes.";
 
 fn form_error(error: &str) -> Option<Html> {
-    (!error.is_empty()).then(|| html!(r#"<p class="form-error" role="alert">{}</p>"#, error))
+    (!error.is_empty()).then(|| html!(r#"<p class="form-error" role="alert">{}</p>"#, tr(error)))
 }
 
 fn login_page(error: &str, username: &str) -> Html {
@@ -193,6 +194,13 @@ pub fn register(r: &mut Routes) {
         Ok(Resp::html(200, login_page("", "")))
     });
     add(r, "POST", "/login", Stage::Public, login);
+    // Language switch: remembers the choice in a cookie and returns to the page it was clicked on.
+    add(r, "GET", "/lang", Stage::Public, |rq| {
+        let cfg = &rq.cx.app.cfg;
+        let Some(lang) = rq.req.query("set").as_deref().and_then(i18n::supported) else { return crate::error::http(404, "That page doesn’t exist.") };
+        let secure = if crate::http::is_secure(cfg, rq.req) { "; Secure" } else { "" };
+        Ok(Resp::redirect(&crate::back_path(cfg, rq.req)).with("Set-Cookie", format!("wn_lang={lang}; Path=/; Max-Age=31536000; SameSite=Lax{secure}")))
+    });
     add(r, "GET", "/login/2fa", Stage::Mfa, |rq| Ok(Resp::html(200, mfa_page(rq, ""))));
     add(r, "POST", "/login/2fa", Stage::Mfa, second_factor);
     add(r, "POST", "/logout", Stage::Any, |rq| {

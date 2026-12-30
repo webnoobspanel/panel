@@ -1,6 +1,7 @@
 // Page layout and the small pieces every page shares.
 
 use crate::html::{on, Html, Render};
+use crate::i18n::{self, tr};
 use crate::session::{Flash, Session};
 use crate::{html, Rq};
 
@@ -23,7 +24,7 @@ impl Default for Btn<'_> {
 
 /// A one-button form for state-changing actions. Never a GET link.
 pub fn post_button(rq: &Rq, action: &str, label: &str, o: Btn) -> Html {
-    let confirm = (!o.confirm.is_empty()).then(|| html!(r#" data-confirm="{}""#, o.confirm));
+    let confirm = (!o.confirm.is_empty()).then(|| html!(r#" data-confirm="{}""#, tr(o.confirm)));
     let fields: Vec<Html> = o.fields.iter().map(|(k, v)| html!(r#"<input type="hidden" name="{}" value="{}">"#, k, v)).collect();
     html!(
         r#"<form method="post" action="{}" class="inline"{}>
@@ -36,7 +37,7 @@ pub fn post_button(rq: &Rq, action: &str, label: &str, o: Btn) -> Html {
         csrf_field(rq),
         fields,
         o.cls,
-        label
+        tr(label)
     )
 }
 
@@ -46,7 +47,7 @@ fn nav(session: &Session, active: &str) -> Html {
         items.push(("/users", "Users", "users"));
     }
     items.push(("/account", "Account", "account"));
-    let links: Vec<Html> = items.iter().map(|(href, label, key)| html!(r#"<a href="{}"{}>{}</a>"#, href, on(*key == active, r#" aria-current="page""#), label)).collect();
+    let links: Vec<Html> = items.iter().map(|(href, label, key)| html!(r#"<a href="{}"{}>{}</a>"#, href, on(*key == active, r#" aria-current="page""#), tr(label))).collect();
     html!(
         r#"<nav class="links" aria-label="Main navigation">
     {}
@@ -64,14 +65,14 @@ fn flash_banner(flash: Option<&Flash>) -> Option<Html> {
   </div>"#,
         if error { "error" } else { "ok" },
         if error { "alert" } else { "status" },
-        flash.message
+        tr(&flash.message)
     ))
 }
 
 fn document(title: &str, body: Html, body_class: &str) -> Html {
     html!(
         r##"<!doctype html>
-<html lang="en">
+<html lang="{}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -87,7 +88,8 @@ fn document(title: &str, body: Html, body_class: &str) -> Html {
 {}
 </body>
 </html>"##,
-        title,
+        i18n::current(),
+        tr(title),
         body_class,
         body
     )
@@ -121,6 +123,7 @@ pub fn page(session: &Session, flash: Option<&Flash>, title: &str, active: &str,
       <span class="footer-brand">webnoobs</span>
       <span class="disclaimer">Not affiliated with WebPros. Obviously.</span>
       <span class="mono">session expires after 30 min idle</span>
+      {}
     </div>
   </footer>"##,
         nav(session, active),
@@ -128,7 +131,8 @@ pub fn page(session: &Session, flash: Option<&Flash>, title: &str, active: &str,
         on(user.is_admin, r#" <em class="tag">admin</em>"#),
         session.csrf,
         flash_banner(flash),
-        body
+        body,
+        language_switch()
     );
     document(title, inner, "")
 }
@@ -147,9 +151,11 @@ pub fn bare(title: &str, body: Html) -> Html {
     <div class="wrap footer-inner">
       <span class="footer-brand">webnoobs</span>
       <span class="disclaimer">Not affiliated with WebPros. Obviously.</span>
+      {}
     </div>
   </footer>"#,
-        body
+        body,
+        language_switch()
     );
     document(title, inner, "bare")
 }
@@ -161,9 +167,24 @@ pub struct Head {
     pub actions: Option<Html>,
 }
 
-/// Plain text as an (escaped) HTML value, for the optional parts of `Head`.
+/// Plain text in the visitor's language, as an (escaped) HTML value.
+pub fn t(value: &str) -> Html {
+    html!("{}", tr(value))
+}
+
+/// `t` for the optional parts of `Head`.
 pub fn text(value: &str) -> Option<Html> {
-    Some(html!("{}", value))
+    Some(t(value))
+}
+
+/// Links to the other languages. The choice is kept in a cookie.
+fn language_switch() -> Html {
+    let links: Vec<Html> = i18n::LANGS
+        .iter()
+        .filter(|l| l.0 != i18n::current())
+        .map(|(code, name, _)| html!(r#"<a href="/lang?set={}" lang="{}" hreflang="{}">{}</a>"#, code, code, code, name))
+        .collect();
+    html!(r#"<span class="langs">{}</span>"#, links)
 }
 
 pub fn page_head(title: impl Render, h: Head) -> Html {
@@ -198,8 +219,8 @@ pub fn error_page(session: Option<&Session>, status: u16, message: &str) -> Html
     <div class="actions"><a class="button primary" href="/">Back to the dashboard</a></div>
   </section>"#,
         status,
-        heading,
-        message
+        tr(heading),
+        tr(message)
     );
     let title = format!("Error {status}");
     match session {
@@ -221,7 +242,7 @@ pub struct Receipt<'a> {
 }
 
 pub fn receipt(r: Receipt) -> Html {
-    let lines: Vec<Html> = r.lines.iter().map(|(k, v)| html!(r#"<div class="line"><span>{}</span><i class="lead"></i><span>{}</span></div>"#, k, v)).collect();
+    let lines: Vec<Html> = r.lines.iter().map(|(k, v)| html!(r#"<div class="line"><span>{}</span><i class="lead"></i><span>{}</span></div>"#, tr(k), v)).collect();
     html!(
         r#"<div class="receipt-wrap">
     <div class="receipt{}" role="img" aria-label="{}">
@@ -235,15 +256,15 @@ pub fn receipt(r: Receipt) -> Html {
     </div>
   </div>"#,
         on(r.animate, " print"),
-        r.label,
+        tr(r.label),
         r.title,
-        r.meta,
+        tr(r.meta),
         lines,
-        r.total.0,
+        tr(r.total.0),
         r.total.1,
         on(
             r.slogan,
-            r#"<div class="slogan" aria-hidden="true">
+            r#"<div class="slogan" aria-hidden="true" translate="no">
         <span class="word"><span class="first">P</span>anel</span>
         <span class="word"><span class="first">L</span>icensing</span>
         <span class="word"><span class="first">E</span>liminated.</span>
@@ -251,6 +272,6 @@ pub fn receipt(r: Receipt) -> Html {
         <span class="word"><span class="first">K</span>ept.</span>
       </div>"#
         ),
-        r.thanks
+        tr(r.thanks)
     )
 }

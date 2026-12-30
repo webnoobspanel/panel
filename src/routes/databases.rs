@@ -6,7 +6,7 @@ use crate::services::databases::{self, prefix_for, Database};
 use crate::services::domains::domains_for;
 use crate::sys::format_date;
 use crate::validate::Input;
-use crate::views::{csrf_field, page_head, post_button, text, Btn, Head};
+use crate::views::{csrf_field, page_head, post_button, t, text, Btn, Head};
 use crate::{html, Rq};
 use serde_json::json;
 
@@ -20,12 +20,12 @@ fn credentials_page(rq: &Rq, title: &str, db: &Database, password: &str) -> Res<
         <dt>Host</dt><dd class="mono">localhost</dd>
         <dt>Database</dt><dd class="mono">{}</dd>
         <dt>User</dt><dd class="mono">{}</dd>
-        <dt>Password</dt><dd><code class="secret" id="db-secret">{}</code> <button class="button small secondary" type="button" data-copy="db-secret">Copy</button></dd>
+        <dt>Password</dt><dd><code class="secret" id="db-secret">{}</code> <button class="button small secondary" type="button" data-copy="db-secret" data-copied="Copied">Copy</button></dd>
       </dl>
       <div class="actions"><a class="button primary" href="/databases">I saved it</a></div>
     </section>"#,
         page_head(
-            title,
+            t(title),
             Head {
                 kicker: Some(html!(r#"<a href="/databases">Databases</a> / {}"#, db.name)),
                 intro: text("Copy the password now. It is not stored anywhere in the panel, so this is the only time you will see it."),
@@ -116,7 +116,7 @@ pub fn register(r: &mut Routes) {
         <p class="hint">We generate a strong password for the database user and show it once.</p>
         <div class="actions"><button class="button primary" type="submit">Create database</button></div>
       </form>"#,
-            page_head("Databases", Head { intro: text("MySQL databases with one dedicated user each. Names are prefixed with your username so they never collide."), ..Head::default() }),
+            page_head(t("Databases"), Head { intro: text("MySQL databases with one dedicated user each. Names are prefixed with your username so they never collide."), ..Head::default() }),
             table,
             csrf_field(rq),
             prefix_for(&user.username),

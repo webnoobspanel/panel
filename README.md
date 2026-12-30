@@ -4,16 +4,18 @@ A self-hosted hosting control panel for domains, mail, databases and files, styl
 
 **Panel Licensing Eliminated. Server Kept.**
 
-- Zero runtime dependencies. Node.js ≥ 22.13 standard library only (`node:http`, `node:sqlite`, `node:crypto`), so there is no npm supply chain to audit.
+- One static Rust binary: SQLite, the stylesheet, fonts and translations are compiled in. Nothing to install on the server besides the binary.
+- Multilingual: English and German included, more languages are one JSON file each (see [Languages](#languages)).
 - Admins manage the server. Customers only see their own domains, mailboxes and databases.
-- The panel never runs shell commands and never needs root. It writes declarative config; a separate privileged agent applies it.
+- The panel never runs shell commands and never needs root. It writes declarative config; a separate privileged agent (Go, in [`agent/`](agent/README.md), extensible with plugins) applies it.
 - Everything is also available through a JSON API (`/api/v1`) for billing systems. See [docs/API.md](docs/API.md).
 - Supported target: **Debian 12+**.
 
 ```sh
-npm run create-admin -- admin you@example.com   # prints a one-time password
-npm start                                       # http://127.0.0.1:8443
-npm test                                        # 34 unit, end-to-end and API security tests
+cargo build --release                                              # → target/release/webnoobs-panel
+target/release/webnoobs-panel create-admin admin you@example.com   # prints a one-time password
+target/release/webnoobs-panel                                      # http://127.0.0.1:8443
+cargo test                                                         # unit, end-to-end, API and translation tests
 ```
 
 ## Features
@@ -22,6 +24,7 @@ npm test                                        # 34 unit, end-to-end and API se
 |---|---|
 | Domains | Add/remove, PHP version (8.1–8.4), HTTPS + force-redirect, suspend (admin), per-customer domain limits. DNS is not managed here (see below) |
 | Mail | Mailboxes with quotas, password reset |
+| Languages | English and German; follows the browser language, switchable in the footer |
 | Databases | MySQL DB + user per database, username-prefixed. The generated password is shown once |
 | Files | Browse, create, edit text files and folders, delete. Confined to the domain's `httpdocs` |
 | Users | Create admins/customers with one-time passwords, reset, unlock, suspend (signs out + takes sites offline), delete |
@@ -47,11 +50,11 @@ npm test                                        # 34 unit, end-to-end and API se
 **Request forgery and injection**
 - CSRF has three layers: `Sec-Fetch-Site`/`Origin` must be same-origin, cookies are `SameSite=Strict`, and every form carries a per-session token compared in constant time.
 - Host header allow-list blocks DNS rebinding. Without `PANEL_ORIGIN`, only loopback hostnames are accepted.
-- XSS: every template value goes through the `html` tagged template, which escapes by default. The CSP is `default-src 'none'; script-src 'self'; style-src 'self'`, so no inline script or style can run, and fonts are self-hosted.
+- XSS: every template value goes through the `html!` macro, which escapes by default. The CSP is `default-src 'none'; script-src 'self'; style-src 'self'`, so no inline script or style can run, and fonts are self-hosted.
 - SQL: prepared statements only.
 - Config injection: domain names, PHP versions and DB identifiers pass allow-list validators before any file is generated, and the generator re-validates.
 - Path traversal: request paths are never joined onto the disk for static files, which come from an in-memory allow-list. The file manager validates each path segment, checks the lexical path, refuses symlinked ancestors, checks the real path, and opens with `O_NOFOLLOW` where the OS supports it.
-- Bodies: urlencoded only, 2 MB cap, keys parsed into null-prototype objects.
+- Bodies: urlencoded only, 2 MB cap.
 
 **Authorization**
 - Every domain, mailbox, database and session lookup is scoped to its owner. Another user's ids return 404, so nothing can be enumerated. Nested resources such as mailboxes are scoped by both their own id and the parent domain id.
@@ -67,7 +70,6 @@ npm test                                        # 34 unit, end-to-end and API se
 **Transport and headers**
 - Refuses to listen on a public interface over plain HTTP, or without `PANEL_ORIGIN`.
 - HSTS (2 years), `X-Frame-Options: DENY`, `frame-ancestors 'none'`, `nosniff`, `Referrer-Policy: same-origin`, COOP/CORP, restrictive `Permissions-Policy`, `Cache-Control: no-store` on every dynamic page.
-- Header and request timeouts against slow-loris attacks.
 
 **Secrets at rest**
 - `data/secret.key` (32 random bytes, mode 0600) encrypts TOTP secrets and database-job passwords. Set `PANEL_SECRET` instead to keep the key off the data disk.
@@ -82,15 +84,18 @@ npm test                                        # 34 unit, end-to-end and API se
             data/generated/
               nginx/<domain>.conf
               databases/<ts>-<action>-<name>.json   (password sealed with secret.key)
+              mail/<ts>-<action>-<address>.json     (password sealed with secret.key)
               removed/<domain>.json
                     │ watched by
                     ▼
             agent (root, separate process)
               nginx -t && reload
-              CREATE/DROP USER/DATABASE · archive removed docroots
+              PHP-FPM pools · Let's Encrypt certificates
+              CREATE/DROP USER/DATABASE · Dovecot/Postfix mailboxes
+              archive removed docroots · your own plugins
 ```
 
-The agent is intentionally not included yet: it is the one privileged component, and it should be small, written for your distro, and reviewed on its own. It must treat every generated file as untrusted input, re-validate it, and apply it only if `nginx -t` passes.
+The agent lives in [`agent/`](agent/README.md). It is the one privileged component, so it is small, has no dependencies beyond the Go standard library, treats every generated file as untrusted input, re-validates it, and applies it only if `nginx -t` passes. Anything it does not do itself can be added as a plugin.
 
 ## DNS
 
@@ -114,7 +119,6 @@ HTTPS certificates can only be issued once the A/AAAA records resolve to the ser
 |---|---|---|
 | `PANEL_HOST` / `PANEL_PORT` | `127.0.0.1` / `8443` | |
 | `PANEL_ORIGIN` | — | Required on a non-loopback address, e.g. `https://panel.example.com` |
-| `PANEL_TLS_KEY` / `PANEL_TLS_CERT` | — | Serve HTTPS directly |
 | `PANEL_TRUST_PROXY` | `0` | `1` = trust `X-Forwarded-Proto/For` from your own reverse proxy |
 | `PANEL_DATA_DIR` | `./data` | SQLite DB, secret key, generated config |
 | `PANEL_VHOSTS_ROOT` | `$DATA/vhosts` | e.g. `/var/www/vhosts` |
@@ -125,32 +129,48 @@ HTTPS certificates can only be issued once the A/AAAA records resolve to the ser
 
 A hardened systemd unit is in `deploy/webnoobs-panel.service`.
 
+## Languages
+
+The panel picks the language from the browser (`Accept-Language`); the footer has a switch, and that choice is remembered in a cookie. The JSON API always answers in English.
+
+English is the source language: the English text is the key. To add a language:
+
+1. Copy `locales/de.json` to `locales/<code>.json` and translate the values.
+2. Add one line to `LANGS` in `src/i18n.rs`.
+3. Run `cargo test i18n`. It reads the panel's own source and lists every text the new file is missing, and checks that placeholders and markup survived.
+
+Rules for translators: keep every `{}` (use `{0}`, `{1}` to change their order), keep HTML tags and doubled braces (`{{`) exactly as they are. A text that has no translation is shown in English.
+
+Not translated: the audit log's action codes (`login.success`), dates (ISO format), and the nginx error pages of customer sites.
+
 ## Upgrades
 
-The schema is versioned (`PRAGMA user_version`). On start, the panel applies any pending migrations from `src/db.js` in order, each in its own transaction. It refuses to start against a database newer than the code. Released migrations are never edited; changes go in a new one.
+The schema is versioned (`PRAGMA user_version`). On start, the panel applies any pending migrations from `migrations/` in order, each in its own transaction. It refuses to start against a database newer than the code. Released migrations are never edited; changes go in a new one.
 
 ## Known limits (read before production)
 
-- **Run behind TLS.** Behind a reverse proxy, set `PANEL_TRUST_PROXY=1` and `PANEL_ORIGIN`, and make sure the proxy *overwrites* `X-Forwarded-For`.
+- **Run behind a TLS reverse proxy** (nginx, Caddy). The panel itself only speaks plain HTTP and has no slow-request timeouts of its own; the proxy provides both. Set `PANEL_TRUST_PROXY=1` and `PANEL_ORIGIN`, and make sure the proxy *overwrites* `X-Forwarded-For`.
+- **One request at a time** touches the database (a single SQLite connection). Fine for a panel; not built for hundreds of concurrent users.
 - **File manager runs as the panel user.** On a shared box, file operations should drop to each site's own system user (via the agent) so a customer with SSH can't race a directory swap between the path check and the write.
-- **Mailbox hashes are scrypt**, which Dovecot can't read. The agent must set the real password with `doveadm pw` (ARGON2ID / BLF-CRYPT) at creation time.
 - **Rate limits live in memory**, so they reset on restart and aren't shared between processes. Run one instance, or move them to SQLite or Redis.
 - **No QR code for 2FA.** The key is shown as text plus an `otpauth://` link. A QR encoder would be the first dependency.
-- `node:sqlite` is still flagged experimental in Node 24. The `npm` scripts silence the warning.
 
 ## Layout
 
 ```
-src/server.js            HTTP pipeline: headers → host → static → /api (token) | session → origin/CSRF → auth → route
+src/lib.rs               HTTP pipeline: headers → host → static → /api (token) | session → origin/CSRF → auth → route
 src/services/            business logic + permission checks, shared by web UI, API and CLI
-src/api/                 JSON API: auth, idempotency, error format, route table
+src/api.rs               JSON API: auth, idempotency, error format, route table
 docs/API.md              API guide for billing integration
-src/lib/                 html escaping, crypto, sessions, validation, file sandbox, audit, access control
+src/*.rs                 html escaping, i18n, crypto, sessions, validation, file sandbox, config
 src/routes/              one file per section
-src/provision/           nginx config generator, DB jobs
-src/views/               layout and the receipt
+src/provision.rs         nginx config generator, database and mail jobs
+src/views.rs             layout and the receipt
+locales/                 translations, one JSON file per language
+migrations/              database schema, one SQL file per version
 public/                  app.css, app.js (progressive enhancement only), self-hosted fonts
-test/                    unit + end-to-end attack tests
+tests/                   unit + end-to-end attack tests
+agent/                   the privileged agent (Go) and its plugin interface
 ```
 
 Not affiliated with WebPros. Obviously.

@@ -77,7 +77,7 @@ impl Site {
     }
 
     pub fn client(&self) -> Client<'_> {
-        Client { site: self, cookie: String::new(), csrf: String::new() }
+        Client { site: self, cookie: String::new(), csrf: String::new(), lang: String::new() }
     }
 
     /// A signed-in browser.
@@ -137,6 +137,8 @@ pub struct Client<'a> {
     pub site: &'a Site,
     pub cookie: String,
     pub csrf: String,
+    /// Sent as Accept-Language when not empty.
+    pub lang: String,
 }
 
 impl Client<'_> {
@@ -153,11 +155,14 @@ impl Client<'_> {
             req.headers.insert("content-type".into(), "application/x-www-form-urlencoded".into());
             req.body = encode(form);
         }
+        if !self.lang.is_empty() {
+            req.headers.insert("accept-language".into(), self.lang.clone());
+        }
         for (k, v) in extra {
             req.headers.insert(k.to_string(), v.to_string());
         }
         let reply = Reply::from(self.site.app.handle(req));
-        if let Some(set) = reply.header("set-cookie") {
+        if let Some(set) = reply.header("set-cookie").filter(|c| c.contains("wn_session=")) {
             let pair = set.split(';').next().unwrap_or("");
             self.cookie = if pair.ends_with('=') { String::new() } else { pair.to_string() };
         }

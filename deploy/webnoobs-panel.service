@@ -7,10 +7,9 @@ Type=simple
 User=webnoobs
 Group=webnoobs
 WorkingDirectory=/opt/webnoobs-panel
-ExecStart=/usr/bin/node --disable-warning=ExperimentalWarning src/server.js
+ExecStart=/opt/webnoobs-panel/webnoobs-panel
 Restart=on-failure
 
-Environment=NODE_ENV=production
 Environment=PANEL_HOST=127.0.0.1
 Environment=PANEL_PORT=8443
 Environment=PANEL_TRUST_PROXY=1

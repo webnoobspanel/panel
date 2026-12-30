@@ -3,7 +3,7 @@ use crate::db;
 use crate::error::Res;
 use crate::html::{on, Html};
 use crate::sys::format_date;
-use crate::views::{page_head, text, Head};
+use crate::views::{page_head, t, text, Head};
 use crate::{html, Cx};
 use rusqlite::{params, Row};
 
@@ -84,7 +84,7 @@ pub fn register(r: &mut Routes) {
       <section class="card">{}</section>
       {}
     "#,
-            page_head("Activity", Head { intro: text(intro), ..Head::default() }),
+            page_head(t("Activity"), Head { intro: text(intro), ..Head::default() }),
             activity_table(&rows, user.is_admin),
             older
         );

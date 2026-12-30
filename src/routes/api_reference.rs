@@ -1,7 +1,8 @@
 use super::{get, Routes};
 use crate::html;
 use crate::html::{on, Html};
-use crate::views::{page_head, Head};
+use crate::i18n::tr;
+use crate::views::{page_head, t, Head};
 
 // Generated from the API's own route table, so it can't drift from what is served.
 pub fn register(r: &mut Routes) {
@@ -29,7 +30,7 @@ pub fn register(r: &mut Routes) {
                     },
                     method,
                     path,
-                    route.description,
+                    tr(route.description),
                     on(route.admin, r#" <em class="pill">admin</em>"#)
                 )
             })
@@ -56,7 +57,7 @@ pub fn register(r: &mut Routes) {
         </table></div>
       </section>"#,
             page_head(
-                "API reference",
+                t("API reference"),
                 Head {
                     kicker: Some(html!(r#"<a href="/account#api">Account</a> / API"#)),
                     intro: Some(html!(

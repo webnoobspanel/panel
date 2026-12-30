@@ -3,6 +3,7 @@ use super::{get, Routes};
 use crate::db;
 use crate::html;
 use crate::html::{on, Html};
+use crate::i18n::tr;
 use crate::services::domains::domains_for;
 use crate::sys::{self, format_bytes, iso_date, now, time_ago};
 use crate::views::{page_head, receipt, text, Head, Receipt};
@@ -32,7 +33,7 @@ pub fn register(r: &mut Routes) {
         if user.is_admin {
             stats.push(("Customers", db::count(cx.db, "SELECT COUNT(*) FROM users WHERE role = 'customer'", [])?, "/users"));
         }
-        let stats: Vec<Html> = stats.iter().map(|(label, n, href)| html!(r#"<a class="stat" href="{}"><span class="n">{}</span><span class="label">{}</span></a>"#, href, n, label)).collect();
+        let stats: Vec<Html> = stats.iter().map(|(label, n, href)| html!(r#"<a class="stat" href="{}"><span class="n">{}</span><span class="label">{}</span></a>"#, href, n, tr(label))).collect();
 
         let two_factor_notice = (!user.totp_enabled).then(|| {
             html!(
@@ -63,7 +64,7 @@ pub fn register(r: &mut Routes) {
                         d.name,
                         on(d.suspended(), r#"<em class="pill red">suspended</em>"#),
                         if d.ssl_enabled { "lime" } else { "" },
-                        if d.ssl_enabled { "https" } else { "http only" },
+                        tr(if d.ssl_enabled { "https" } else { "http only" }),
                         d.php_version
                     )
                 })
@@ -81,7 +82,7 @@ pub fn register(r: &mut Routes) {
             ("Uptime", sys::uptime_seconds().map(uptime).unwrap_or_else(na)),
             ("Load (1/5/15)", sys::load().map(|l| format!("{:.2} {:.2} {:.2}", l[0], l[1], l[2])).unwrap_or_else(na)),
             ("Memory used", sys::memory().filter(|m| m.0 > 0).map(|(total, free)| format!("{}%", (total - free.min(total)) * 100 / total)).unwrap_or_else(na)),
-            ("Disk", sys::disk_free(&cx.app.cfg.vhosts_root).map(|b| format!("{} free", format_bytes(b))).unwrap_or_else(na)),
+            ("Disk", sys::disk_free(&cx.app.cfg.vhosts_root).map(|b| tr(&format!("{} free", format_bytes(b)))).unwrap_or_else(na)),
             ("Panel", format!("v{}", env!("CARGO_PKG_VERSION"))),
             ("License fees", "0.00".to_string()),
         ];
