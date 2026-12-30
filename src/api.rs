@@ -160,6 +160,13 @@ pub fn routes() -> Router<ApiRoute> {
         ok(cron::serialize(&job, &domain))
     });
 
+    // ---- SFTP ----
+    def!("POST", "/domains/:id/sftp", "Turn on SFTP or replace its password. The password is returned once.", false, |c| {
+        let (domain, password) = domains::sftp_enable(c.cx, c.actor, c.id("id"))?;
+        ok(with(domains::serialize(c.cx, &domain)?, "sftp_password", json!(password)))
+    });
+    def!("DELETE", "/domains/:id/sftp", "Turn off SFTP for the site.", false, |c| ok(domains::serialize(c.cx, &domains::sftp_disable(c.cx, c.actor, c.id("id"))?)?));
+
     // ---- backups ----
     def!("GET", "/domains/:id/backups", "List the days a backup of the site's files exists for.", false, |c| ok(json!(backups::list(c.cx, c.actor, c.id("id"))?.1)));
     def!("POST", "/domains/:id/backups/restore", "Put the site's files back from a backup. Body: day (YYYY-MM-DD).", false, |c| {

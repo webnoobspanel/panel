@@ -86,6 +86,7 @@ func (a *Agent) Pass() {
 	a.jobs("databases", a.databaseJob)
 	a.jobs("mail", a.mailJob)
 	a.jobs("restore", a.restoreJob)
+	a.jobs("sftp", a.sftpJob)
 	a.removed()
 	a.pluginJobs()
 	a.backup(time.Now())
@@ -805,6 +806,57 @@ func (a *Agent) backup(now time.Time) {
 	log.Printf("backup: done for %s", day)
 }
 
+// sftpGroup is what sshd matches on to allow password logins that can only do SFTP (see README).
+const sftpGroup = "webnoobs-sftp"
+
+// sftpJob gives a site's account a password and puts it in the SFTP group, or
+// locks it again. The account keeps its nologin shell either way.
+func (a *Agent) sftpJob(raw []byte) error {
+	var job struct {
+		Action, Domain string
+		Password       *string
+	}
+	if err := json.Unmarshal(raw, &job); err != nil {
+		return err
+	}
+	if !validHostname(job.Domain) || !exists(filepath.Join(a.Generated, "nginx", job.Domain+".conf")) {
+		return errors.New("no such site")
+	}
+	user := siteUser(job.Domain)
+	var steps [][]string
+	stdin := ""
+	switch job.Action {
+	case "set":
+		if job.Password == nil {
+			return errors.New("password missing")
+		}
+		password, err := a.open(*job.Password)
+		if err != nil {
+			return err
+		}
+		if !dbPassRe.MatchString(password) { // same alphabet as generated database passwords: no ":" or newline for chpasswd
+			return errors.New("bad password")
+		}
+		stdin = user + ":" + password + "\n"
+		steps = [][]string{{"groupadd", "-f", sftpGroup}, {"usermod", "-aG", sftpGroup, user}, {"chpasswd"}}
+	case "disable":
+		steps = [][]string{{"passwd", "-l", user}, {"gpasswd", "-d", user, sftpGroup}}
+	default:
+		return fmt.Errorf("unknown action %q", job.Action)
+	}
+	for _, s := range steps {
+		in := ""
+		if s[0] == "chpasswd" {
+			in = stdin
+		}
+		if _, err := run(in, s[0], s[1:]...); err != nil && s[0] != "gpasswd" { // gpasswd fails if it was not a member
+			return err
+		}
+	}
+	a.hook("sftp-"+job.Action, map[string]any{"domain": job.Domain, "user": user})
+	return nil
+}
+
 var dayRe = regexp.MustCompile(`^20[0-9]{2}-[0-9]{2}-[0-9]{2}$`)
 
 // restoreJob puts a site's files back as they were in a nightly backup. The
@@ -869,7 +921,7 @@ func (a *Agent) pluginJobs() {
 	for _, d := range dirs {
 		kind := d.Name()
 		switch kind {
-		case "nginx", "databases", "mail", "removed", "cron", "restore":
+		case "nginx", "databases", "mail", "removed", "cron", "restore", "sftp":
 			continue
 		}
 		if !d.IsDir() || !kindRe.MatchString(kind) || !exists(filepath.Join(a.Plugins, kind)) {

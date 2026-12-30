@@ -56,7 +56,7 @@ func setup(t *testing.T, fail map[string]error) (*Agent, *[]string) {
 		if name == "openssl" {
 			return "$6$salt$hash-of-" + strings.TrimSpace(stdin) + "\n", nil
 		}
-		if name == "mysql" {
+		if name == "mysql" || name == "chpasswd" {
 			calls = append(calls, stdin)
 		}
 		return "", nil
@@ -553,6 +553,39 @@ func TestRestore(t *testing.T) {
 		`{"domain":"example.com","day":"../../etc"}`,
 		`{"domain":"ghost.com","day":"2026-01-03"}`,
 		`{"domain":"../example.com","day":"2026-01-03"}`,
+	} {
+		if f := job(string(rune('a'+i))+".json", bad); !exists(f+".failed") || len(*calls) != n {
+			t.Errorf("acted on %s", bad)
+		}
+	}
+}
+
+func TestSFTPJob(t *testing.T) {
+	a, calls := setup(t, nil)
+	put(t, filepath.Join(a.Generated, "nginx", "example.com.conf"), golden(t, "plain.conf"))
+	user := siteUser("example.com")
+	job := func(name, body string) string {
+		f := filepath.Join(a.Generated, "sftp", name)
+		put(t, f, []byte(body))
+		a.jobs("sftp", a.sftpJob)
+		return f
+	}
+	job("1.json", `{"action":"set","domain":"example.com","password":"`+sealed+`"}`)
+	for _, want := range []string{"groupadd -f webnoobs-sftp", "usermod -aG webnoobs-sftp " + user, "chpasswd", user + ":" + sealedPlain + "\n"} {
+		if !ran(calls, want) {
+			t.Errorf("did not run %q; ran %q", want, *calls)
+		}
+	}
+	job("2.json", `{"action":"disable","domain":"example.com","password":null}`)
+	if !ran(calls, "passwd -l "+user) {
+		t.Errorf("account not locked; ran %q", *calls)
+	}
+	n := len(*calls)
+	for i, bad := range []string{
+		`{"action":"set","domain":"ghost.com","password":"` + sealed + `"}`,
+		`{"action":"set","domain":"example.com","password":null}`,
+		`{"action":"set","domain":"example.com","password":"v1.broken"}`,
+		`{"action":"shell","domain":"example.com"}`,
 	} {
 		if f := job(string(rune('a'+i))+".json", bad); !exists(f+".failed") || len(*calls) != n {
 			t.Errorf("acted on %s", bad)

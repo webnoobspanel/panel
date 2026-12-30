@@ -76,6 +76,7 @@ Email the customer the temporary password (they must change it at first sign-in)
 | GET | `/me` | token's user |
 | GET, POST | `/domains/:id/cron` | Scheduled tasks. POST: `schedule` (five cron fields), `command` (one line, no `%`) |
 | DELETE | `/domains/:id/cron/:jobId` | |
+| POST, DELETE | `/domains/:id/sftp` | POST turns SFTP on or replaces the password (`sftp_password`, returned once); DELETE turns it off |
 | GET | `/domains/:id/backups` | Days a nightly backup of the site's files exists for |
 | POST | `/domains/:id/backups/restore` | `day` (`YYYY-MM-DD`). Files only; databases and mail stay |
 | GET | `/server` | admin. Uptime, load, memory, panel version |

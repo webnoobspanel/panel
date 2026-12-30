@@ -212,6 +212,13 @@ pub fn write_restore_job(cx: Cx, domain: &str, day: &str) -> Res<()> {
     write_job(cx, "restore", &name, json!({ "domain": name, "day": day, "at": iso(now()) }))
 }
 
+/// Sets the SFTP password of the site's account (sealed), or with None turns SFTP off.
+pub fn write_sftp_job(cx: Cx, domain: &str, password: Option<&str>) -> Res<()> {
+    let name = hostname(domain)?;
+    let action = if password.is_some() { "set" } else { "disable" };
+    write_job(cx, "sftp", &format!("{action}-{name}"), json!({ "action": action, "domain": name, "password": seal(cx, password), "at": iso(now()) }))
+}
+
 pub fn remove_domain_config(cx: Cx, domain: &str) -> Res<()> {
     let name = hostname(domain)?;
     let generated = &cx.app.cfg.generated_dir;

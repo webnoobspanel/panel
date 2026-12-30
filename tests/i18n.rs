@@ -28,6 +28,10 @@ fn tour(site: &Site, lang: &str) -> Vec<Reply> {
     std::fs::write(site.dir.join("status/backups/example.com.json"), r#"["2026-01-03"]"#).unwrap();
     c.post("/domains/1/backups/restore", &[("day", "2026-01-03")]);
     c.post("/domains/1/backups/restore", &[("day", "2026-01-01")]);
+    pages.push(c.post("/domains/1/sftp", &[]));
+    c.get("/domains/1");
+    c.post("/domains/1/sftp/disable", &[]);
+    c.post("/domains/1/sftp", &[]);
     c.post("/domains/1/files/mkdir", &[("dir", ""), ("name", "assets")]);
     c.post("/domains/1/cron", &[("schedule", "*/5 * * * *"), ("command", "php cron.php")]);
     c.post("/domains/1/cron", &[("schedule", "nope"), ("command", "php cron.php")]);

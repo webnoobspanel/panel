@@ -29,6 +29,7 @@ from the repository root.
 | `mail/*.json` | `set` / `delete`. Maintains `/etc/webnoobs/mail/passwd` (Dovecot passwd-file, SHA512-CRYPT) and `mailboxes` + `domains` (Postfix maps, `postmap`ped) |
 | `cron/<domain>.json` | The site's scheduled tasks, installed as `/etc/cron.d/wn-<hash>`. Every task runs as the site's own account in its web root. Schedules are five plain cron fields; a list with anything else is not installed at all |
 | (nothing, once a day after 03:00) | Backup: one `tar.gz` per site and one `mysqldump` of all databases in `/var/lib/webnoobs-agent/backups/`, the newest 7 kept (`-backup-keep`). Mailboxes are not included |
+| `sftp/*.json` | `set` gives the site's account a password (sealed by the panel) and adds it to the group `webnoobs-sftp`; `disable` locks it again. The account never gets a shell |
 | `restore/*.json` | Puts a site's files back from the nightly backup of the requested day. The current files are set aside and come back if unpacking fails. Databases and mail are not touched |
 | `removed/<domain>.json` | Site directory is archived to `/var/lib/webnoobs-agent/archive/` and only then deleted. Skipped if the domain was added again |
 | `<kind>/*.json`, anything else | Handed to the plugin named `<kind>` |
@@ -56,6 +57,24 @@ virtual_mailbox_maps    = hash:/etc/webnoobs/mail/mailboxes
 virtual_transport       = lmtp:unix:private/dovecot-lmtp
 ```
 
+## SFTP wiring (once)
+
+The agent only sets passwords and group membership. Tell sshd what members of
+that group may do, in `/etc/ssh/sshd_config.d/webnoobs.conf`, then `systemctl reload ssh`:
+
+```
+Match Group webnoobs-sftp
+    PasswordAuthentication yes
+    ForceCommand internal-sftp -d %d
+    AllowTcpForwarding no
+    X11Forwarding no
+    PermitTTY no
+```
+
+There is no chroot: a site's folder belongs to its own account, and sshd only
+chroots into folders owned by root. A customer can therefore read what any
+Unix user can (for example `/etc/passwd`), but not other sites.
+
 ## Plugins
 
 A plugin is any executable in `/etc/webnoobs/plugins/` (shell, Python, Go,
@@ -76,6 +95,7 @@ Exit 0 means done, anything else marks the job failed.
 | `on-database-create`, `-password`, `-drop` | `{"name","user"}` |
 | `on-mail-set`, `on-mail-delete` | `{"address"}` |
 | `on-domain-restored` | `{"domain","day"}` |
+| `on-sftp-set`, `on-sftp-disable` | `{"domain","user"}` |
 
 ```sh
 #!/bin/sh
@@ -92,7 +112,7 @@ has no pages for them yet:
 | Feature | Status |
 |---|---|
 | DNS zones | Not managed. Customers keep DNS at their registrar (see the main README) |
-| FTP / SSH accounts | None. Files are edited in the panel's file manager. Each site has a Unix account, but it has no password and no shell |
+| FTP, SSH shell | SFTP only (see above); no plain FTP and no shell |
 | Backups off the machine, database restore | Backups stay on the same server. The panel lists a site's nightly backups and restores its files; a database is restored by hand from the dump (`backups/databases/`), and mailboxes are not backed up |
 | Firewall, fail2ban, statistics, webmail, spam filter, DKIM signing | Install and configure on the host yourself |
 | App installers (WordPress toolkit), Git deploy, Docker | None |

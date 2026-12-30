@@ -29,6 +29,8 @@ fn the_agent_applies_what_the_panel_writes() {
     root.get("/databases");
     let created = root.post("/databases", &[("name", "shop")]);
     let db_password = between(&created.text, r#"id="db-secret">"#, "<").unwrap().to_string();
+    let sftp = root.post("/domains/1/sftp", &[]);
+    let sftp_password = between(&sftp.text, r#"id="sftp-secret">"#, "<").unwrap().to_string();
     root.post("/domains/2/delete", &[]);
 
     // A backup from "last night", then the site is defaced and the owner asks for the backup.
@@ -55,7 +57,7 @@ fn the_agent_applies_what_the_panel_writes() {
         fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
     };
     // gzip stays real: tar calls it.
-    for name in ["nginx", "systemctl", "mysql", "mysqldump", "postmap", "useradd", "userdel", "chown", "chmod", "setfacl"] {
+    for name in ["nginx", "systemctl", "mysql", "mysqldump", "postmap", "groupadd", "usermod", "chpasswd", "useradd", "userdel", "chown", "chmod", "setfacl"] {
         stub(name, "");
     }
     // No site has an account yet.
@@ -96,6 +98,9 @@ fn the_agent_applies_what_the_panel_writes() {
     let passwd = fs::read_to_string(dir.join("mail/passwd")).expect(&agent_log);
     assert!(passwd.starts_with("hello@example.com:{SHA512-CRYPT}$6$") && passwd.contains("storage=500M"), "{passwd}");
 
+    // The SFTP password the owner saw is set for the account the panel named.
+    assert!(sftp.text.contains(user) && commands.contains(&format!("{user}:{sftp_password}")) && commands.contains(&format!("usermod -aG webnoobs-sftp {user}")), "{commands}");
+
     // The scheduled task runs as that account, in the site's web root.
     let tab = fs::read_to_string(dir.join("etc/cron.d").join(user)).expect(&agent_log);
     assert!(tab.ends_with(&format!("*/5 * * * * {user} cd {} && php cron.php\n", path("vhosts/example.com/httpdocs"))), "{tab}");
@@ -114,7 +119,7 @@ fn the_agent_applies_what_the_panel_writes() {
     assert!(dir.join("vhosts/example.com/httpdocs/index.html").exists());
 
     // Every job was consumed and none failed.
-    for kind in ["databases", "mail", "removed", "restore"] {
+    for kind in ["databases", "mail", "removed", "restore", "sftp"] {
         assert!(site.generated(kind).is_empty(), "{kind}: {agent_log}");
         assert_eq!(fs::read_dir(dir.join("generated").join(kind)).map(|d| d.count()).unwrap_or(0), 0, "{kind}: {agent_log}");
     }

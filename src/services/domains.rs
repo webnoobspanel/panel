@@ -1,9 +1,9 @@
 use super::{audit, Actor};
 use crate::config::{DEFAULT_PHP, PHP_VERSIONS};
-use crate::crypto::sha256;
+use crate::crypto::{generate_password, sha256};
 use crate::db;
 use crate::error::{http, invalid, Res};
-use crate::provision::{create_docroot, docroot, remove_domain_config, sync_domain, write_mail_job};
+use crate::provision::{create_docroot, docroot, remove_domain_config, sync_domain, write_mail_job, write_sftp_job};
 use crate::session::User;
 use crate::sys::{iso, now};
 use crate::validate::{self as v, Input};
@@ -19,6 +19,7 @@ pub struct Domain {
     pub ssl_enabled: bool,
     pub force_https: bool,
     pub status: String,
+    pub sftp_enabled: bool,
     pub created_at: i64,
     pub owner: String,
     pub mailbox_count: Option<i64>,
@@ -39,6 +40,7 @@ fn map(r: &Row) -> rusqlite::Result<Domain> {
         ssl_enabled: r.get("ssl_enabled")?,
         force_https: r.get("force_https")?,
         status: r.get("status")?,
+        sftp_enabled: r.get("sftp_enabled")?,
         created_at: r.get("created_at")?,
         owner: r.get("owner")?,
         mailbox_count: r.get("mailbox_count").ok(),
@@ -91,6 +93,29 @@ pub fn agent_status(cx: Cx, d: &Domain) -> (&'static str, Option<String>) {
     }
 }
 
+/// The site's Unix account, named the way the agent names it.
+pub fn site_user(domain: &str) -> String {
+    format!("wn-{}", &sha256(domain)[..12])
+}
+
+/// Turns SFTP on, or replaces its password. The password is returned once and never stored by the panel.
+pub fn sftp_enable(cx: Cx, actor: &Actor, id: i64) -> Res<(Domain, String)> {
+    let domain = writable_domain_for(cx, &actor.user, id)?;
+    let password = generate_password(24);
+    db::exec(cx.db, "UPDATE domains SET sftp_enabled = 1 WHERE id = ?", [domain.id])?;
+    write_sftp_job(cx, &domain.name, Some(&password))?;
+    audit(cx, actor, "sftp.enable", Some(&domain.name))?;
+    Ok((domain_for(cx, &actor.user, id)?, password))
+}
+
+pub fn sftp_disable(cx: Cx, actor: &Actor, id: i64) -> Res<Domain> {
+    let domain = writable_domain_for(cx, &actor.user, id)?;
+    db::exec(cx.db, "UPDATE domains SET sftp_enabled = 0 WHERE id = ?", [domain.id])?;
+    write_sftp_job(cx, &domain.name, None)?;
+    audit(cx, actor, "sftp.disable", Some(&domain.name))?;
+    domain_for(cx, &actor.user, id)
+}
+
 pub fn serialize(cx: Cx, d: &Domain) -> Res<Value> {
     let mut out = json!({
         "id": d.id,
@@ -105,6 +130,8 @@ pub fn serialize(cx: Cx, d: &Domain) -> Res<Value> {
         "server_ip": cx.app.cfg.server_ip,
         "created_at": iso(d.created_at),
         "agent_state": agent_status(cx, d).0,
+        "sftp_enabled": d.sftp_enabled,
+        "sftp_user": site_user(&d.name),
     });
     if let Some(n) = d.mailbox_count {
         out["mailbox_count"] = json!(n);

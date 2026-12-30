@@ -559,3 +559,35 @@ fn backups_are_listed_from_the_agents_report_and_only_real_ones_can_be_restored(
     assert_eq!((jobs.len(), job["domain"].as_str(), job["day"].as_str()), (1, Some("alice-shop.com"), Some("2026-01-03")));
     assert_eq!(site.count("SELECT COUNT(*) FROM audit_log WHERE action = 'backup.restore'"), 1);
 }
+
+#[test]
+fn sftp_passwords_are_shown_once_and_reach_the_agent_sealed() {
+    let site = site();
+    let id = with_alice_domain(&site);
+    let mut alice = site.login("alice");
+    let page = alice.get(&format!("/domains/{id}"));
+    let user = format!("wn-{}", &c::sha256("alice-shop.com")[..12]);
+    assert!(page.text.contains(&user) && page.text.contains("Turn on SFTP"));
+
+    let shown = alice.post(&format!("/domains/{id}/sftp"), &[]);
+    let password = between(&shown.text, r#"id="sftp-secret">"#, "<").unwrap().to_string();
+    assert_eq!(password.len(), 24);
+    let jobs = site.generated("sftp");
+    assert!(!jobs[0].1.contains(&password));
+    let job: serde_json::Value = serde_json::from_str(&jobs[0].1).unwrap();
+    assert_eq!((job["action"].as_str(), job["domain"].as_str()), (Some("set"), Some("alice-shop.com")));
+    assert_eq!(c::decrypt_secret(&site.app.key, job["password"].as_str().unwrap()).unwrap(), password);
+    let page = alice.get(&format!("/domains/{id}")).text;
+    assert!(!page.contains(&password) && page.contains("New SFTP password") && page.contains("Turn off SFTP"));
+
+    // Someone else's site: nothing happens.
+    let mut mallory = site.login("mallory");
+    mallory.post(&format!("/domains/{id}/sftp"), &[]);
+    mallory.post(&format!("/domains/{id}/sftp/disable"), &[]);
+    assert_eq!(site.generated("sftp").len(), 1);
+
+    alice.post(&format!("/domains/{id}/sftp/disable"), &[]);
+    let jobs = site.generated("sftp");
+    assert!(jobs[1].1.contains(r#""action":"disable""#) && jobs[1].1.contains(r#""password":null"#));
+    assert_eq!(site.count("SELECT sftp_enabled FROM domains"), 0);
+}

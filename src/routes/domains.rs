@@ -163,6 +163,29 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
         post_button(rq, &format!("{base}/delete"), "Delete domain", Btn { cls: "danger", confirm: &confirm, ..Btn::default() })
     });
 
+    let sftp_user = domains::site_user(&domain.name);
+    let sftp_buttons = (!locked).then(|| {
+        let set = post_button(rq, &format!("{base}/sftp"), if domain.sftp_enabled { "New SFTP password" } else { "Turn on SFTP" }, Btn::default());
+        let off = domain.sftp_enabled.then(|| post_button(rq, &format!("{base}/sftp/disable"), "Turn off SFTP", Btn { cls: "danger", confirm: "Turn off SFTP for this site?", ..Btn::default() }));
+        html!(r#"<div class="row-actions">{}{}</div>"#, set, off)
+    });
+    let sftp = html!(
+        r#"<section class="card">
+        <div class="card-head"><h2>SFTP access</h2>{}</div>
+        <p class="muted">Upload and download the site’s files with an SFTP program such as FileZilla or WinSCP.</p>
+        <dl class="facts">
+          <dt>Host</dt><dd class="mono">{}</dd>
+          <dt>Port</dt><dd class="mono">22</dd>
+          <dt>User</dt><dd class="mono">{}</dd>
+        </dl>
+        {}
+      </section>"#,
+        if domain.sftp_enabled { html!(r#"<em class="pill lime">on</em>"#) } else { html!(r#"<em class="pill">off</em>"#) },
+        domain.name,
+        sftp_user,
+        sftp_buttons
+    );
+
     let on_server = match domains::agent_status(rq.cx, &domain) {
         ("applied", _) => html!(r#"<em class="pill lime">live</em>"#),
         // The reason can name paths and commands of the server, so only admins see it.
@@ -199,6 +222,8 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
         </section>
       </div>
 
+      {}
+
       <section class="card danger-zone">
         <h2>Danger zone</h2>
         <div class="row-actions">
@@ -220,6 +245,7 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
         if domain.ssl_enabled { "https" } else { "http" },
         domain.name,
         domain.name,
+        sftp,
         suspend,
         delete
     );
@@ -250,6 +276,42 @@ pub fn register(r: &mut Routes) {
         rq.set_flash("ok", &format!("{} is now {}.", domain.name, domain.status))?;
         Ok(Resp::redirect(&format!("/domains/{}", domain.id)))
     });
+    post(r, "/domains/:id/sftp", |rq| {
+        let (domain, password) = domains::sftp_enable(rq.cx, &rq.actor(), rq.id("id"))?;
+        let body = html!(
+            r#"
+    {}
+    <section class="card secret-card">
+      <dl class="facts">
+        <dt>Host</dt><dd class="mono">{}</dd>
+        <dt>Port</dt><dd class="mono">22</dd>
+        <dt>User</dt><dd class="mono">{}</dd>
+        <dt>Password</dt><dd><code class="secret" id="sftp-secret">{}</code> <button class="button small secondary" type="button" data-copy="sftp-secret" data-copied="Copied">Copy</button></dd>
+      </dl>
+      <div class="actions"><a class="button primary" href="/domains/{}">I saved it</a></div>
+    </section>"#,
+            page_head(
+                t("SFTP password"),
+                Head {
+                    kicker: Some(html!(r#"<a href="/domains/{}">{}</a> / SFTP"#, domain.id, domain.name)),
+                    intro: text("Copy the password now. It is not stored anywhere in the panel, so this is the only time you will see it."),
+                    ..Head::default()
+                }
+            ),
+            domain.name,
+            domains::site_user(&domain.name),
+            password,
+            domain.id
+        );
+        rq.page("SFTP password", "domains", body)
+    });
+
+    post(r, "/domains/:id/sftp/disable", |rq| {
+        let domain = domains::sftp_disable(rq.cx, &rq.actor(), rq.id("id"))?;
+        rq.set_flash("ok", "SFTP is off for this site.")?;
+        Ok(Resp::redirect(&format!("/domains/{}", domain.id)))
+    });
+
     post(r, "/domains/:id/delete", |rq| {
         let domain = domains::remove(rq.cx, &rq.actor(), rq.id("id"))?;
         rq.set_flash("ok", &format!("{} was removed.", domain.name))?;
