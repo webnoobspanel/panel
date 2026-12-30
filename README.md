@@ -25,7 +25,7 @@ cargo test                                                         # unit, end-t
 | Domains | Add/remove, PHP version (8.1–8.4), HTTPS + force-redirect, suspend (admin), per-customer domain limits. DNS is not managed here (see below) |
 | Mail | Mailboxes with quotas, password reset, forwards, DKIM key per domain with the DNS records to add |
 | SFTP | Per-site SFTP login, password shown once, off by default |
-| Backups | Nightly copy of each site's files and all databases; restore a site's files from the panel |
+| Backups | Nightly copy of each site's files and all databases; restore a site's files or a single database from the panel |
 | Scheduled tasks | Cron jobs per domain, run as the site's own system user |
 | Languages | English and German; follows the browser language, switchable in the footer |
 | Databases | MySQL DB + user per database, username-prefixed. The generated password is shown once |

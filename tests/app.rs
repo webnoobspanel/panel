@@ -659,3 +659,31 @@ fn mail_forwards_are_published_as_one_list_per_domain() {
     alice.post(&format!("{url}/2/delete"), &[]);
     assert!(site.generated("forwards").is_empty());
 }
+
+#[test]
+fn database_backups_are_listed_and_restored_only_by_their_owner() {
+    let site = site();
+    with_alice_domain(&site);
+    let mut alice = site.login("alice");
+    alice.get("/databases");
+    alice.post("/databases", &[("name", "shop")]);
+    let name = site.text("SELECT name FROM databases");
+    assert!(alice.get("/databases").text.contains(r#"href="/databases/1/backups""#));
+    assert!(alice.get("/databases/1/backups").text.contains("No backups yet."));
+
+    fs::create_dir_all(site.dir.join("status/backups/db")).unwrap();
+    fs::write(site.dir.join(format!("status/backups/db/{name}.json")), r#"["2026-01-02","2026-01-03","../../etc"]"#).unwrap();
+    let page = alice.get("/databases/1/backups").text;
+    assert!(page.contains("2026-01-03") && !page.contains("etc"));
+
+    let mut mallory = site.login("mallory");
+    assert_eq!(mallory.get("/databases/1/backups").status, 404);
+    mallory.post("/databases/1/backups/restore", &[("day", "2026-01-03")]);
+    alice.post("/databases/1/backups/restore", &[("day", "2026-01-09")]);
+    assert!(site.generated("restore").is_empty());
+
+    alice.post("/databases/1/backups/restore", &[("day", "2026-01-03")]);
+    let jobs = site.generated("restore");
+    assert_eq!(jobs.len(), 1);
+    assert!(jobs[0].1.contains(&format!(r#""database":"{name}""#)) && jobs[0].1.contains(r#""day":"2026-01-03""#));
+}

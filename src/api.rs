@@ -189,6 +189,13 @@ pub fn routes() -> Router<ApiRoute> {
         ok(json!({ "domain": domain.name, "day": day, "state": "requested" }))
     });
 
+    def!("GET", "/databases/:id/backups", "List the days a dump of the database exists for.", false, |c| ok(json!(backups::db_list(c.cx, c.actor, c.id("id"))?.1)));
+    def!("POST", "/databases/:id/backups/restore", "Load a nightly dump back into the database. Body: day (YYYY-MM-DD).", false, |c| {
+        let day = v::s(c.body.get("day"));
+        let database = backups::db_restore(c.cx, c.actor, c.id("id"), &day)?;
+        ok(json!({ "database": database.name, "day": day, "state": "requested" }))
+    });
+
     // ---- mailboxes ----
     def!("GET", "/domains/:id/mailboxes", "List mailboxes of a domain.", false, |c| {
         let (domain, boxes) = mailboxes::list(c.cx, c.actor, c.id("id"))?;

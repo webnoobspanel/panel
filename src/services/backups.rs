@@ -1,9 +1,10 @@
 // Nightly backups are made and kept by the agent. The panel reads the list it
 // publishes and can ask for one to be put back.
+use super::databases::{self, Database};
 use super::domains::{domain_for, writable_domain_for, Domain};
 use super::{audit, Actor};
 use crate::error::{http, Res};
-use crate::provision::write_restore_job;
+use crate::provision::{write_db_restore_job, write_restore_job};
 use crate::Cx;
 
 fn is_day(v: &str) -> bool {
@@ -13,11 +14,34 @@ fn is_day(v: &str) -> bool {
 /// The days a backup exists for, newest first.
 pub fn list(cx: Cx, actor: &Actor, domain_id: i64) -> Res<(Domain, Vec<String>)> {
     let domain = domain_for(cx, &actor.user, domain_id)?;
-    let file = cx.app.cfg.status_dir.join("backups").join(format!("{}.json", domain.name));
+    let days = days(cx, &format!("{}.json", domain.name));
+    Ok((domain, days))
+}
+
+fn days(cx: Cx, file: &str) -> Vec<String> {
+    let file = cx.app.cfg.status_dir.join("backups").join(file);
     let mut days: Vec<String> = std::fs::read_to_string(file).ok().and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
     days.retain(|d| is_day(d));
     days.sort_by(|a, b| b.cmp(a));
-    Ok((domain, days))
+    days
+}
+
+/// The days a dump of the database exists for, newest first.
+pub fn db_list(cx: Cx, actor: &Actor, id: i64) -> Res<(Database, Vec<String>)> {
+    let database = databases::get(cx, actor, id)?;
+    let days = days(cx, &format!("db/{}.json", database.name));
+    Ok((database, days))
+}
+
+/// Asks the agent to load that day's dump back into the database.
+pub fn db_restore(cx: Cx, actor: &Actor, id: i64, day: &str) -> Res<Database> {
+    let (database, days) = db_list(cx, actor, id)?;
+    if !days.iter().any(|d| d == day) {
+        return http(404, "There is no backup for that day.");
+    }
+    write_db_restore_job(cx, &database.name, day)?;
+    audit(cx, actor, "backup.restore", Some(&format!("{} {day}", database.name)))?;
+    Ok(database)
 }
 
 /// Asks the agent to replace the site's files with those of that day. Databases and mail stay as they are.

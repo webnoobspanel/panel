@@ -63,6 +63,9 @@ func setup(t *testing.T, fail map[string]error) (*Agent, *[]string) {
 		if name == "openssl" {
 			return "$6$salt$hash-of-" + strings.TrimSpace(stdin) + "\n", nil
 		}
+		if name == "mysql" && stdin == "SHOW DATABASES" {
+			return "information_schema\nmysql\nalice_shop\nBad-Name\n", nil
+		}
 		if name == "mysql" || name == "chpasswd" {
 			calls = append(calls, stdin)
 		}
@@ -480,6 +483,7 @@ func TestBackup(t *testing.T) {
 		"tar --acls -czf " + filepath.Join(site, "2026-01-04.tar.gz") + " -C /var/www/vhosts -- example.com",
 		"mysqldump --single-transaction --all-databases --result-file=" + filepath.Join(a.BackupDir, "databases", "2026-01-04.sql"),
 		"gzip -f " + filepath.Join(a.BackupDir, "databases", "2026-01-04.sql"),
+		"mysqldump --single-transaction --result-file=" + filepath.Join(a.BackupDir, "databases", "alice_shop", "2026-01-04.sql") + " -- alice_shop",
 	} {
 		if !ran(calls, want) {
 			t.Errorf("did not run %q; ran %q", want, *calls)
@@ -491,6 +495,9 @@ func TestBackup(t *testing.T) {
 	}
 	if list, _ := os.ReadFile(filepath.Join(a.StatusDir, "backups", "example.com.json")); string(list) != `["2026-01-02","2026-01-03"]` {
 		t.Errorf("backup list for the panel: %s", list)
+	}
+	if ran(calls, "-- mysql") || ran(calls, "Bad-Name") || !exists(filepath.Join(a.StatusDir, "backups", "db", "alice_shop.json")) {
+		t.Errorf("per-database dumps: %q", *calls)
 	}
 	n := len(*calls)
 	a.backup(at(5))
@@ -680,5 +687,33 @@ func TestForwards(t *testing.T) {
 	a.syncForwards()
 	if got, _ := os.ReadFile(table); len(got) != 0 {
 		t.Errorf("forwards survived their list: %q", got)
+	}
+}
+
+func TestRestoreDatabase(t *testing.T) {
+	a, calls := setup(t, nil)
+	a.BackupDir = filepath.Join(t.TempDir(), "backups")
+	gz := filepath.Join(a.BackupDir, "databases", "alice_shop", "2026-01-03.sql.gz")
+	put(t, gz, []byte("x"))
+	job := func(name, body string) string {
+		f := filepath.Join(a.Generated, "restore", name)
+		put(t, f, []byte(body))
+		a.jobs("restore", a.restoreJob)
+		return f
+	}
+	job("1.json", `{"database":"alice_shop","day":"2026-01-03"}`)
+	sql := strings.TrimSuffix(gz, ".gz")
+	if !ran(calls, "gzip -dkf "+gz) || !ran(calls, "mysql --database=alice_shop -e source "+sql) {
+		t.Fatalf("ran %q", *calls)
+	}
+	n := len(*calls)
+	for i, bad := range []string{
+		`{"database":"alice_shop","day":"2026-01-09"}`,
+		`{"database":"../../etc","day":"2026-01-03"}`,
+		`{"database":"alice_shop","day":"2026-01-03; drop"}`,
+	} {
+		if f := job(string(rune('a'+i))+".json", bad); !exists(f+".failed") || len(*calls) != n {
+			t.Errorf("acted on %s", bad)
+		}
 	}
 }

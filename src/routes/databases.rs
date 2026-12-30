@@ -2,6 +2,7 @@ use super::{get, post, Routes};
 use crate::error::Res;
 use crate::html::{on, Html};
 use crate::http::Resp;
+use crate::services::backups;
 use crate::services::databases::{self, prefix_for, Database};
 use crate::services::domains::domains_for;
 use crate::sys::format_date;
@@ -59,6 +60,7 @@ pub fn register(r: &mut Routes) {
               <td class="mono">{}</td>
               <td class="mono nowrap">{}</td>
               <td class="right nowrap">
+                <a class="button small secondary" href="/databases/{}/backups">Backups</a>
                 {}
                 {}
               </td>
@@ -68,6 +70,7 @@ pub fn register(r: &mut Routes) {
                         user.is_admin.then(|| html!(r#"<td class="mono">{}</td>"#, d.owner)),
                         d.domain.as_deref().unwrap_or("—"),
                         format_date(d.created_at),
+                        d.id,
                         post_button(
                             rq,
                             &format!("/databases/{}/password", d.id),
@@ -132,6 +135,54 @@ pub fn register(r: &mut Routes) {
         input.insert("domain_id".into(), json!(rq.f("domain_id")));
         let (row, password) = databases::create(rq.cx, &rq.actor(), &input)?;
         credentials_page(rq, "Database created", &row, &password)
+    });
+
+    get(r, "/databases/:id/backups", |rq| {
+        let (database, days) = backups::db_list(rq.cx, &rq.actor(), rq.id("id"))?;
+        let list = if days.is_empty() {
+            html!(r#"<p class="empty">No backups yet. The first one is made tonight.</p>"#)
+        } else {
+            let rows: Vec<Html> = days
+                .iter()
+                .map(|day| {
+                    let confirm = format!("Load the backup of {} into {}? Changes made since then are lost.", day, database.name);
+                    let restore = post_button(rq, &format!("/databases/{}/backups/restore", database.id), "Restore", Btn { cls: "danger", fields: &[("day", day.as_str())], confirm: &confirm });
+                    html!(r#"<tr><td class="mono strong">{}</td><td class="right">{}</td></tr>"#, day, restore)
+                })
+                .collect();
+            html!(
+                r#"<div class="table-wrap"><table>
+          <thead><tr><th>Day</th><th><span class="sr-only">Actions</span></th></tr></thead>
+          <tbody>
+            {}
+          </tbody>
+        </table></div>"#,
+                rows
+            )
+        };
+        let body = html!(
+            r#"
+      {}
+      <section class="card">
+        {}
+      </section>"#,
+            page_head(
+                t("Backups"),
+                Head {
+                    kicker: Some(html!(r#"<a href="/databases">Databases</a> / {}"#, database.name)),
+                    intro: text("The server keeps a dump of this database from each of the last nights. Restoring replaces the tables with those of that night."),
+                    ..Head::default()
+                }
+            ),
+            list
+        );
+        rq.page(&format!("Backups · {}", database.name), "databases", body)
+    });
+
+    post(r, "/databases/:id/backups/restore", |rq| {
+        let database = backups::db_restore(rq.cx, &rq.actor(), rq.id("id"), &rq.f("day"))?;
+        rq.set_flash("ok", "Restore requested. The data is back within a minute.")?;
+        Ok(Resp::redirect(&format!("/databases/{}/backups", database.id)))
     });
 
     post(r, "/databases/:id/password", |rq| {

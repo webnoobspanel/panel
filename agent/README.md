@@ -28,11 +28,11 @@ from the repository root.
 | `databases/*.json` | `create` / `password` / `drop` through the `mysql` client. Password is decrypted with the panel key, never written to disk |
 | `mail/*.json` | `set` / `delete`. Maintains `/etc/webnoobs/mail/passwd` (Dovecot passwd-file, SHA512-CRYPT) and `mailboxes` + `domains` (Postfix maps, `postmap`ped) |
 | `cron/<domain>.json` | The site's scheduled tasks, installed as `/etc/cron.d/wn-<hash>`. Every task runs as the site's own account in its web root. Schedules are five plain cron fields; a list with anything else is not installed at all |
-| (nothing, once a day after 03:00) | Backup: one `tar.gz` per site and one `mysqldump` of all databases in `/var/lib/webnoobs-agent/backups/`, the newest 7 kept (`-backup-keep`). Mailboxes are not included |
+| (nothing, once a day after 03:00) | Backup: one `tar.gz` per site and one `mysqldump` of all databases plus one per database in `/var/lib/webnoobs-agent/backups/`, the newest 7 kept (`-backup-keep`). Mailboxes are not included |
 | `forwards/<domain>.json` | The domain's mail forwards. Becomes the Postfix alias table `/etc/webnoobs/mail/forwards` (+ `forward-domains`); an address that is also a mailbox keeps a copy |
 | (every mail domain) | A DKIM key in `/etc/webnoobs/mail/dkim/`, the tables `dkim.keytable` and `dkim.signingtable` for OpenDKIM, and the DNS record for the panel's Mail tab |
 | `sftp/*.json` | `set` gives the site's account a password (sealed by the panel) and adds it to the group `webnoobs-sftp`; `disable` locks it again. The account never gets a shell |
-| `restore/*.json` | Puts a site's files back from the nightly backup of the requested day. The current files are set aside and come back if unpacking fails. Databases and mail are not touched |
+| `restore/*.json` | Puts a site's files back from the nightly backup of the requested day. The current files are set aside and come back if unpacking fails. With `"database"` instead of `"domain"`: loads that database's dump of the day back into it (its tables are replaced, tables created since stay). Mail is not touched |
 | `removed/<domain>.json` | Site directory is archived to `/var/lib/webnoobs-agent/archive/` and only then deleted. Skipped if the domain was added again |
 | `<kind>/*.json`, anything else | Handed to the plugin named `<kind>` |
 
@@ -114,6 +114,7 @@ Exit 0 means done, anything else marks the job failed.
 | `on-database-create`, `-password`, `-drop` | `{"name","user"}` |
 | `on-mail-set`, `on-mail-delete` | `{"address"}` |
 | `on-domain-restored` | `{"domain","day"}` |
+| `on-database-restored` | `{"name","day"}` |
 | `on-sftp-set`, `on-sftp-disable` | `{"domain","user"}` |
 
 A ready-made one is in [`plugins/`](plugins): `on-mail-set` reloads OpenDKIM so a new mail domain is signed right away.
@@ -134,6 +135,6 @@ has no pages for them yet:
 |---|---|
 | DNS zones | Not managed. Customers keep DNS at their registrar (see the main README) |
 | FTP, SSH shell | SFTP only (see above); no plain FTP and no shell |
-| Backups off the machine, database restore | Backups stay on the same server. The panel lists a site's nightly backups and restores its files; a database is restored by hand from the dump (`backups/databases/`), and mailboxes are not backed up |
+| Backups off the machine | Backups stay on the same server; copy `/var/lib/webnoobs-agent/backups/` elsewhere yourself |
 | Firewall, fail2ban, statistics, webmail, spam filter | Install and configure on the host yourself |
 | App installers (WordPress toolkit), Git deploy, Docker | None |

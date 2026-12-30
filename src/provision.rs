@@ -9,7 +9,7 @@ use crate::crypto::encrypt_secret;
 use crate::db;
 use crate::error::{Error, Res};
 use crate::sys::{iso, now};
-use crate::validate::{hostname, mail_local_part};
+use crate::validate::{db_identifier, hostname, mail_local_part};
 use crate::Cx;
 use serde_json::json;
 use std::fs;
@@ -215,6 +215,12 @@ pub fn write_mail_job(cx: Cx, action: &str, local_part: &str, domain: &str, pass
 pub fn write_restore_job(cx: Cx, domain: &str, day: &str) -> Res<()> {
     let name = hostname(domain)?;
     write_job(cx, "restore", &name, json!({ "domain": name, "day": day, "at": iso(now()) }))
+}
+
+/// Asks the agent to load a database's nightly dump of that day back into it.
+pub fn write_db_restore_job(cx: Cx, database: &str, day: &str) -> Res<()> {
+    let name = db_identifier(database)?;
+    write_job(cx, "restore", &name, json!({ "database": name, "day": day, "at": iso(now()) }))
 }
 
 /// The complete list of a domain's mail forwards as (local part, destination). An empty list removes the file.

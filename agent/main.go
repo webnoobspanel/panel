@@ -972,6 +972,32 @@ func (a *Agent) backup(now time.Time) {
 	one(filepath.Dir(dump),
 		[]string{"mysqldump", "--single-transaction", "--all-databases", "--result-file=" + dump},
 		[]string{"gzip", "-f", dump})
+	// One dump per database as well, so a single one can be put back from the panel.
+	names, err := run("SHOW DATABASES", "mysql", "-N", "-B")
+	if err != nil {
+		log.Printf("backup: %v", err)
+	}
+	for _, db := range strings.Fields(names) {
+		switch db {
+		case "mysql", "sys", "information_schema", "performance_schema":
+			continue
+		}
+		if !identRe.MatchString(db) {
+			continue
+		}
+		dir := filepath.Join(a.BackupDir, "databases", db)
+		file := filepath.Join(dir, day+".sql")
+		one(dir, []string{"mysqldump", "--single-transaction", "--result-file=" + file, "--", db}, []string{"gzip", "-f", file})
+		days := []string{}
+		kept, _ := filepath.Glob(filepath.Join(dir, "20*.sql.gz"))
+		for _, k := range kept {
+			days = append(days, strings.TrimSuffix(filepath.Base(k), ".sql.gz"))
+		}
+		raw, _ := json.Marshal(days)
+		if err := writeAtomic(filepath.Join(a.StatusDir, "backups", "db", db+".json"), raw, 0o644); err != nil {
+			log.Printf("backup: %v", err)
+		}
+	}
 	log.Printf("backup: done for %s", day)
 }
 
@@ -1032,9 +1058,12 @@ var dayRe = regexp.MustCompile(`^20[0-9]{2}-[0-9]{2}-[0-9]{2}$`)
 // current files are set aside first and come back if unpacking fails.
 // Databases and mail are not touched.
 func (a *Agent) restoreJob(raw []byte) error {
-	var job struct{ Domain, Day string }
+	var job struct{ Domain, Database, Day string }
 	if err := json.Unmarshal(raw, &job); err != nil {
 		return err
+	}
+	if job.Database != "" {
+		return a.restoreDatabase(job.Database, job.Day)
 	}
 	if !validHostname(job.Domain) || !dayRe.MatchString(job.Day) || !exists(filepath.Join(a.Generated, "nginx", job.Domain+".conf")) {
 		return errors.New("bad restore request")
@@ -1056,6 +1085,28 @@ func (a *Agent) restoreJob(raw []byte) error {
 	}
 	os.RemoveAll(aside)
 	a.hook("domain-restored", map[string]any{"domain": job.Domain, "day": job.Day})
+	return nil
+}
+
+// restoreDatabase loads a database's nightly dump back into it. Tables in the
+// dump are replaced; tables created since stay.
+func (a *Agent) restoreDatabase(db, day string) error {
+	if !identRe.MatchString(db) || !dayRe.MatchString(day) {
+		return errors.New("bad restore request")
+	}
+	sql := filepath.Join(a.BackupDir, "databases", db, day+".sql")
+	if a.BackupDir == "" || !exists(sql+".gz") {
+		return errors.New("no such backup")
+	}
+	defer os.Remove(sql)
+	if _, err := run("", "gzip", "-dkf", sql+".gz"); err != nil {
+		return err
+	}
+	// The path holds only [a-z0-9_/.-] plus the configured backup dir, so it is safe inside the client command.
+	if _, err := run("", "mysql", "--database="+db, "-e", "source "+sql); err != nil {
+		return err
+	}
+	a.hook("database-restored", map[string]any{"name": db, "day": day})
 	return nil
 }
 
