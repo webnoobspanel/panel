@@ -156,10 +156,10 @@ pub fn make_dir(root: &Path, rel: &str) -> Res<()> {
 }
 
 pub fn remove(root: &Path, rel: &str) -> Res<()> {
-    let target = resolve_inside(root, rel)?;
-    if target == std::path::absolute(root)? {
-        return http(400, "The web root itself cannot be deleted.");
-    }
+    let parts = segments(rel)?;
+    let Some((name, parent)) = parts.split_last() else { return http(400, "The web root itself cannot be deleted.") };
+    // Only the folder it sits in is resolved strictly, so a symlink itself can be deleted (never followed).
+    let target = resolve_inside(root, &parent.join("/"))?.join(name);
     let st = fs::symlink_metadata(&target).map_err(not_found("File not found."))?;
     if st.is_dir() && !st.file_type().is_symlink() {
         // remove_dir_all never follows symlinks inside the tree.
