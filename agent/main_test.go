@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -602,5 +603,35 @@ func TestSFTPJob(t *testing.T) {
 		if f := job(string(rune('a'+i))+".json", bad); !exists(f+".failed") || len(*calls) != n {
 			t.Errorf("acted on %s", bad)
 		}
+	}
+}
+
+func TestDKIM(t *testing.T) {
+	a, calls := setup(t, nil)
+	a.DKIMUser = "opendkim"
+	put(t, filepath.Join(a.MailDir, "domains"), []byte("example.com OK\nnot a domain OK\n"))
+	a.syncDKIM()
+	keyFile := filepath.Join(a.MailDir, "dkim", "example.com.key")
+	key, _ := os.ReadFile(keyFile)
+	record, _ := os.ReadFile(filepath.Join(a.StatusDir, "dkim", "example.com.txt"))
+	if !strings.HasPrefix(string(key), "-----BEGIN RSA PRIVATE KEY-----") || !regexp.MustCompile(`^v=DKIM1; k=rsa; p=[A-Za-z0-9+/=]{300,500}$`).Match(record) {
+		t.Fatalf("key or record wrong:\n%s\n%s", key[:40], record)
+	}
+	if !ran(calls, "chown opendkim "+keyFile) {
+		t.Errorf("key not handed to the signer; ran %q", *calls)
+	}
+	keytable, _ := os.ReadFile(filepath.Join(a.MailDir, "dkim.keytable"))
+	signing, _ := os.ReadFile(filepath.Join(a.MailDir, "dkim.signingtable"))
+	if string(keytable) != "wn._domainkey.example.com example.com:wn:"+keyFile+"\n" || string(signing) != "*@example.com wn._domainkey.example.com\n" {
+		t.Errorf("tables:\n%s%s", keytable, signing)
+	}
+
+	// The key is made once; a lost record is rebuilt from the same key.
+	os.Remove(filepath.Join(a.StatusDir, "dkim", "example.com.txt"))
+	a.syncDKIM()
+	again, _ := os.ReadFile(keyFile)
+	rebuilt, _ := os.ReadFile(filepath.Join(a.StatusDir, "dkim", "example.com.txt"))
+	if string(again) != string(key) || string(rebuilt) != string(record) {
+		t.Error("the key changed, or the record was not rebuilt from it")
 	}
 }

@@ -7,10 +7,14 @@ package main
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
@@ -25,8 +29,8 @@ import (
 )
 
 type Agent struct {
-	Generated, Vhosts, KeyFile, NginxDir, PHPDir, LEDir, Archive, Plugins, MailDir, ACMEEmail, WebUser, PanelUser, CronDir, BackupDir, StatusDir string
-	BackupKeep                                                                                                                                   int
+	Generated, Vhosts, KeyFile, NginxDir, PHPDir, LEDir, Archive, Plugins, MailDir, ACMEEmail, WebUser, PanelUser, CronDir, BackupDir, StatusDir, DKIMUser string
+	BackupKeep                                                                                                                                             int
 
 	bad      map[string]string // input path -> content that already failed, so a broken file is logged once
 	badSince time.Time
@@ -61,6 +65,7 @@ func main() {
 	flag.StringVar(&a.CronDir, "cron-dir", "/etc/cron.d", "where the sites' scheduled tasks are installed")
 	flag.StringVar(&a.BackupDir, "backup-dir", "/var/lib/webnoobs-agent/backups", "where the nightly backups go; empty turns them off")
 	flag.IntVar(&a.BackupKeep, "backup-keep", 7, "how many nightly backups to keep")
+	flag.StringVar(&a.DKIMUser, "dkim-user", "opendkim", "user that must be able to read the DKIM keys; empty leaves them to root")
 	interval := flag.Duration("interval", 5*time.Second, "time between passes")
 	once := flag.Bool("once", false, "run one pass and exit")
 	flag.Parse()
@@ -85,6 +90,7 @@ func (a *Agent) Pass() {
 	a.syncCron()
 	a.jobs("databases", a.databaseJob)
 	a.jobs("mail", a.mailJob)
+	a.syncDKIM()
 	a.jobs("restore", a.restoreJob)
 	a.jobs("sftp", a.sftpJob)
 	a.removed()
@@ -575,6 +581,73 @@ func mailFiles(boxes map[string]mailbox) (passwd, mailboxes, domains string) {
 		}
 	}
 	return
+}
+
+// syncDKIM gives every mail domain a signing key and writes the two tables
+// OpenDKIM reads (see README). The public half goes to the status folder, so
+// the panel can show the DNS record the customer has to add. Keys are kept
+// when a domain loses its last mailbox: the DNS record may still be out there.
+func (a *Agent) syncDKIM() {
+	raw, _ := os.ReadFile(filepath.Join(a.MailDir, "domains"))
+	keys, signing := "", ""
+	for _, line := range strings.Split(string(raw), "\n") {
+		domain, _, _ := strings.Cut(line, " ")
+		if !validHostname(domain) {
+			continue
+		}
+		keyFile := filepath.Join(a.MailDir, "dkim", domain+".key")
+		record := filepath.Join(a.StatusDir, "dkim", domain+".txt")
+		if !exists(keyFile) || !exists(record) {
+			if err := a.dkimKey(keyFile, record); err != nil {
+				log.Printf("dkim: %s: %v", domain, err)
+				continue
+			}
+			log.Printf("dkim: key for %s is ready", domain)
+		}
+		keys += fmt.Sprintf("wn._domainkey.%s %s:wn:%s\n", domain, domain, keyFile)
+		signing += fmt.Sprintf("*@%s wn._domainkey.%s\n", domain, domain)
+	}
+	for file, content := range map[string]string{"dkim.keytable": keys, "dkim.signingtable": signing} {
+		file = filepath.Join(a.MailDir, file)
+		if old, err := os.ReadFile(file); (err == nil && string(old) == content) || (err != nil && content == "") {
+			continue
+		}
+		if err := writeAtomic(file, []byte(content), 0o644); err != nil {
+			log.Printf("dkim: %v", err)
+		}
+	}
+}
+
+// dkimKey makes the private key if there is none yet and (re)writes the DNS record for it.
+func (a *Agent) dkimKey(keyFile, record string) error {
+	var key *rsa.PrivateKey
+	if raw, err := os.ReadFile(keyFile); err == nil {
+		block, _ := pem.Decode(raw)
+		if block == nil {
+			return errors.New("key file is not PEM")
+		}
+		if key, err = x509.ParsePKCS1PrivateKey(block.Bytes); err != nil {
+			return err
+		}
+	} else {
+		if key, err = rsa.GenerateKey(rand.Reader, 2048); err != nil {
+			return err
+		}
+		pemKey := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+		if err := writeAtomic(keyFile, pemKey, 0o600); err != nil {
+			return err
+		}
+		if a.DKIMUser != "" {
+			if _, err := run("", "chown", a.DKIMUser, keyFile); err != nil {
+				log.Printf("dkim: %v (the signer cannot read the key until this is fixed)", err)
+			}
+		}
+	}
+	pub, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		return err
+	}
+	return writeAtomic(record, []byte("v=DKIM1; k=rsa; p="+base64.StdEncoding.EncodeToString(pub)), 0o644)
 }
 
 func (a *Agent) mailJob(raw []byte) error {

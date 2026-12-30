@@ -2,7 +2,7 @@ use super::domains::{domain_head, locked};
 use super::{get, post, Routes};
 use crate::html::Html;
 use crate::http::Resp;
-use crate::services::mailboxes;
+use crate::services::{domains, mailboxes};
 use crate::sys::format_date;
 use crate::validate::Input;
 use crate::views::{csrf_field, post_button, Btn};
@@ -99,11 +99,31 @@ pub fn register(r: &mut Routes) {
         {}
       </section>
 
-      {}"#,
+      {}
+
+      <section class="card">
+        <div class="card-head"><h2>DNS records for mail</h2></div>
+        <p class="muted">Add these at your DNS provider so mail arrives and your outgoing mail is not treated as spam.</p>
+        <div class="table-wrap"><table>
+          <thead><tr><th>Type</th><th>Name</th><th>Value</th></tr></thead>
+          <tbody translate="no">
+            <tr><td class="mono">A</td><td class="mono">mail</td><td class="mono">{}</td></tr>
+            <tr><td class="mono">MX</td><td class="mono">@</td><td class="mono">10 mail.{}.</td></tr>
+            <tr><td class="mono">TXT</td><td class="mono">@</td><td class="mono">v=spf1 mx a -all</td></tr>
+            <tr><td class="mono">TXT</td><td class="mono">wn._domainkey</td><td class="mono clip">{}</td></tr>
+          </tbody>
+        </table></div>
+      </section>"#,
             domain_head(&domain, "mail", user),
             domain.name,
             table,
-            new_form
+            new_form,
+            rq.cx.app.cfg.server_ip,
+            domain.name,
+            match domains::dkim_record(rq.cx, &domain) {
+                Some(record) => html!("{}", record),
+                None => html!("Appears here a minute after the first mailbox was created."),
+            }
         );
         rq.page(&format!("Mail · {}", domain.name), "domains", body)
     });

@@ -29,6 +29,7 @@ from the repository root.
 | `mail/*.json` | `set` / `delete`. Maintains `/etc/webnoobs/mail/passwd` (Dovecot passwd-file, SHA512-CRYPT) and `mailboxes` + `domains` (Postfix maps, `postmap`ped) |
 | `cron/<domain>.json` | The site's scheduled tasks, installed as `/etc/cron.d/wn-<hash>`. Every task runs as the site's own account in its web root. Schedules are five plain cron fields; a list with anything else is not installed at all |
 | (nothing, once a day after 03:00) | Backup: one `tar.gz` per site and one `mysqldump` of all databases in `/var/lib/webnoobs-agent/backups/`, the newest 7 kept (`-backup-keep`). Mailboxes are not included |
+| (every mail domain) | A DKIM key in `/etc/webnoobs/mail/dkim/`, the tables `dkim.keytable` and `dkim.signingtable` for OpenDKIM, and the DNS record for the panel's Mail tab |
 | `sftp/*.json` | `set` gives the site's account a password (sealed by the panel) and adds it to the group `webnoobs-sftp`; `disable` locks it again. The account never gets a shell |
 | `restore/*.json` | Puts a site's files back from the nightly backup of the requested day. The current files are set aside and come back if unpacking fails. Databases and mail are not touched |
 | `removed/<domain>.json` | Site directory is archived to `/var/lib/webnoobs-agent/archive/` and only then deleted. Skipped if the domain was added again |
@@ -56,6 +57,22 @@ virtual_mailbox_domains = hash:/etc/webnoobs/mail/domains
 virtual_mailbox_maps    = hash:/etc/webnoobs/mail/mailboxes
 virtual_transport       = lmtp:unix:private/dovecot-lmtp
 ```
+
+Outgoing mail is signed once OpenDKIM reads the agent's tables:
+
+```
+# /etc/opendkim.conf
+KeyTable      /etc/webnoobs/mail/dkim.keytable
+SigningTable  refile:/etc/webnoobs/mail/dkim.signingtable
+Socket        inet:8891@localhost
+
+# /etc/postfix/main.cf
+smtpd_milters = inet:localhost:8891
+non_smtpd_milters = inet:localhost:8891
+```
+
+OpenDKIM reads its tables at start: `systemctl reload opendkim` after the first
+mailbox of a new domain (an `on-mail-set` hook plugin can do that).
 
 ## SFTP wiring (once)
 
@@ -114,5 +131,5 @@ has no pages for them yet:
 | DNS zones | Not managed. Customers keep DNS at their registrar (see the main README) |
 | FTP, SSH shell | SFTP only (see above); no plain FTP and no shell |
 | Backups off the machine, database restore | Backups stay on the same server. The panel lists a site's nightly backups and restores its files; a database is restored by hand from the dump (`backups/databases/`), and mailboxes are not backed up |
-| Firewall, fail2ban, statistics, webmail, spam filter, DKIM signing | Install and configure on the host yourself |
+| Firewall, fail2ban, statistics, webmail, spam filter | Install and configure on the host yourself |
 | App installers (WordPress toolkit), Git deploy, Docker | None |

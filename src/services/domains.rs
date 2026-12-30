@@ -93,6 +93,14 @@ pub fn agent_status(cx: Cx, d: &Domain) -> (&'static str, Option<String>) {
     }
 }
 
+/// The DKIM public key the agent made for the domain, as the value of the TXT record `wn._domainkey`.
+/// None until the domain has a mailbox and the agent has seen it.
+pub fn dkim_record(cx: Cx, d: &Domain) -> Option<String> {
+    let record = std::fs::read_to_string(cx.app.cfg.status_dir.join("dkim").join(format!("{}.txt", d.name))).ok()?;
+    let key = record.strip_prefix("v=DKIM1; k=rsa; p=")?;
+    ((100..=1000).contains(&key.len()) && key.chars().all(|c| c.is_ascii_alphanumeric() || "+/=".contains(c))).then_some(record)
+}
+
 /// The site's Unix account, named the way the agent names it.
 pub fn site_user(domain: &str) -> String {
     format!("wn-{}", &sha256(domain)[..12])
@@ -132,6 +140,7 @@ pub fn serialize(cx: Cx, d: &Domain) -> Res<Value> {
         "agent_state": agent_status(cx, d).0,
         "sftp_enabled": d.sftp_enabled,
         "sftp_user": site_user(&d.name),
+        "dkim_record": dkim_record(cx, d),
     });
     if let Some(n) = d.mailbox_count {
         out["mailbox_count"] = json!(n);

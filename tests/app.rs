@@ -605,3 +605,23 @@ fn sftp_passwords_are_shown_once_and_reach_the_agent_sealed() {
     root.post(&format!("/users/{alice_id}/unsuspend"), &[]);
     assert_eq!((site.count("SELECT sftp_enabled FROM domains"), site.generated("sftp").len()), (0, 4));
 }
+
+#[test]
+fn the_mail_page_shows_the_dkim_record_the_agent_published() {
+    let site = site();
+    let id = with_alice_domain(&site);
+    let mut alice = site.login("alice");
+    let url = format!("/domains/{id}/mail");
+    let page = alice.get(&url).text;
+    assert!(page.contains("10 mail.alice-shop.com.") && page.contains("Appears here a minute after"));
+
+    fs::create_dir_all(site.dir.join("status/dkim")).unwrap();
+    let record = format!("v=DKIM1; k=rsa; p={}", "MIIBIjANBgkqhkiG9w0BAQEF+/".repeat(15));
+    fs::write(site.dir.join("status/dkim/alice-shop.com.txt"), &record).unwrap();
+    // (the page escapes "=" and "/", so look for the part of the key without them)
+    assert!(alice.get(&url).text.contains("MIIBIjANBgkqhkiG9w0BAQEF"));
+    // Anything that is not a key is not shown.
+    fs::write(site.dir.join("status/dkim/alice-shop.com.txt"), "v=DKIM1; k=rsa; p=<script>alert(1)</script>").unwrap();
+    let page = alice.get(&url).text;
+    assert!(!page.contains("alert(1)") && page.contains("Appears here a minute after"));
+}

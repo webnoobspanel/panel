@@ -68,7 +68,7 @@ fn the_agent_applies_what_the_panel_writes() {
     let out = Command::new(agent)
         .args(["-once", "-generated", &path("generated"), "-vhosts", &path("vhosts"), "-key", &path("secret.key")])
         .args(["-nginx-dir", &path("etc/nginx"), "-php-dir", &path("etc/php"), "-letsencrypt-dir", &path("etc/letsencrypt")])
-        .args(["-archive", &path("archive"), "-plugins", &path("plugins"), "-mail-dir", &path("mail"), "-cron-dir", &path("etc/cron.d"), "-backup-dir", &path("backups"), "-status", &path("status")])
+        .args(["-archive", &path("archive"), "-plugins", &path("plugins"), "-mail-dir", &path("mail"), "-cron-dir", &path("etc/cron.d"), "-backup-dir", &path("backups"), "-status", &path("status"), "-dkim-user", ""])
         .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()))
         .env("WN_LOG", &log)
         .env_remove("PANEL_SECRET")
@@ -100,6 +100,12 @@ fn the_agent_applies_what_the_panel_writes() {
 
     // The SFTP password the owner saw is set for the account the panel named.
     assert!(sftp.text.contains(user) && commands.contains(&format!("{user}:{sftp_password}")) && commands.contains(&format!("usermod -aG webnoobs-sftp {user}")), "{commands}");
+
+    // The mail domain got a DKIM key, and the panel shows its DNS record.
+    let dkim = fs::read_to_string(dir.join("status/dkim/example.com.txt")).expect(&agent_log);
+    // Every 2048-bit RSA key starts with the same 24 characters, none of which the page escapes.
+    assert!(dkim.starts_with("v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEF") && root.get("/domains/1/mail").text.contains("MIIBIjANBgkqhkiG9w0BAQEF"), "{dkim}");
+    assert!(fs::read_to_string(dir.join("mail/dkim.signingtable")).unwrap().contains("*@example.com wn._domainkey.example.com"));
 
     // The scheduled task runs as that account, in the site's web root.
     let tab = fs::read_to_string(dir.join("etc/cron.d").join(user)).expect(&agent_log);
