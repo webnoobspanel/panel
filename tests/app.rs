@@ -784,3 +784,24 @@ fn the_domain_page_shows_the_disk_usage_the_agent_measured() {
     fs::write(site.dir.join("status/usage.json"), r#"{"at":1767135600,"kb":{"alice-shop.com":2048,"other.com":999999}}"#).unwrap();
     assert!(alice.get(&format!("/domains/{id}")).text.contains("2.0 MB"));
 }
+
+#[test]
+fn site_logs_are_shown_to_the_owner_only_and_never_as_markup() {
+    let site = site();
+    let id = with_alice_domain(&site);
+    let mut alice = site.login("alice");
+    let url = format!("/domains/{id}/logs");
+    assert!(alice.get(&url).text.contains("Nothing logged yet."));
+    fs::create_dir_all(site.dir.join("status/logs")).unwrap();
+    fs::write(site.dir.join("status/logs/alice-shop.com.access.log"), "203.0.113.9 \"GET /<script>alert(1)</script>\" 404\n").unwrap();
+    fs::write(site.dir.join("status/logs/alice-shop.com.error.log"), "[error] primary script unknown\n").unwrap();
+    let page = alice.get(&url).text;
+    assert!(page.contains("primary script unknown") && page.contains("203.0.113.9") && !page.contains("<script>alert(1)"));
+    assert_eq!(site.login("mallory").get(&url).status, 404);
+    // A vhost written by an older panel is brought up to date at start.
+    let conf = site.dir.join("generated/nginx/alice-shop.com.conf");
+    fs::write(&conf, "# old template\n").unwrap();
+    site.app.resync();
+    // The vhost names exactly the files the agent reads.
+    assert!(site.generated("nginx")[0].1.contains("access_log /var/log/nginx/wn-alice-shop.com.access.log;"));
+}

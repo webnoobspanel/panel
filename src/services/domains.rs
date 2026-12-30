@@ -93,6 +93,17 @@ pub fn agent_status(cx: Cx, d: &Domain) -> (&'static str, Option<String>) {
     }
 }
 
+/// The end of the site's access and error log, as the agent last published them (every minute).
+pub fn logs(cx: Cx, actor: &Actor, id: i64) -> Res<(Domain, String, String)> {
+    let domain = domain_for(cx, &actor.user, id)?;
+    let read = |kind: &str| {
+        let raw = std::fs::read(cx.app.cfg.status_dir.join("logs").join(format!("{}.{kind}.log", domain.name))).unwrap_or_default();
+        String::from_utf8_lossy(&raw[raw.len().saturating_sub(64 << 10)..]).into_owned()
+    };
+    let (access, error) = (read("access"), read("error"));
+    Ok((domain, access, error))
+}
+
 /// How much disk the site's folder takes, as the agent last measured it (hourly). None until it has.
 pub fn disk_bytes(cx: Cx, d: &Domain) -> Option<u64> {
     let raw = std::fs::read_to_string(cx.app.cfg.status_dir.join("usage.json")).ok()?;

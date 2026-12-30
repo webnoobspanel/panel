@@ -14,7 +14,7 @@ use crate::{html, Rq};
 use serde_json::json;
 
 pub fn domain_tabs(domain: &Domain, active: &str) -> Html {
-    let tabs: Vec<Html> = [("", "Settings", "settings"), ("/mail", "Mail", "mail"), ("/files", "Files", "files"), ("/cron", "Scheduled tasks", "cron"), ("/backups", "Backups", "backups")]
+    let tabs: Vec<Html> = [("", "Settings", "settings"), ("/mail", "Mail", "mail"), ("/files", "Files", "files"), ("/cron", "Scheduled tasks", "cron"), ("/backups", "Backups", "backups"), ("/logs", "Logs", "logs")]
         .iter()
         .map(|(suffix, label, key)| html!(r#"<a href="/domains/{}{}"{}>{}</a>"#, domain.id, suffix, on(*key == active, r#" aria-current="page""#), tr(label)))
         .collect();
@@ -257,6 +257,27 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
 pub fn register(r: &mut Routes) {
     get(r, "/domains", index);
     get(r, "/domains/new", new);
+    get(r, "/domains/:id/logs", |rq| {
+        let (domain, access, error) = domains::logs(rq.cx, &rq.actor(), rq.id("id"))?;
+        let block = |log: &str| if log.is_empty() { html!(r#"<p class="empty">Nothing logged yet.</p>"#) } else { html!(r#"<pre class="log" tabindex="0">{}</pre>"#, log) };
+        let body = html!(
+            r#"
+      {}
+      <section class="card">
+        <div class="card-head"><h2>Errors</h2></div>
+        <p class="muted">The newest lines are at the bottom. Updated every minute.</p>
+        {}
+      </section>
+      <section class="card">
+        <div class="card-head"><h2>Visits</h2></div>
+        {}
+      </section>"#,
+            domain_head(&domain, "logs", rq.user()),
+            block(&error),
+            block(&access)
+        );
+        rq.page(&format!("Logs · {}", domain.name), "domains", body)
+    });
     post(r, "/domains", |rq| {
         let domain = domains::create(rq.cx, &rq.actor(), &rq.form)?;
         rq.set_flash("ok", &format!("{} is set up. Point its DNS at {} to go live.", domain.name, rq.cx.app.cfg.server_ip))?;

@@ -321,6 +321,18 @@ impl App {
         Resp::html(status, views::error_page(session, status, message))
     }
 
+    /// Writes every domain's generated files again. Run at start, so a new panel
+    /// version's vhost template reaches the sites that already exist.
+    pub fn resync(&self) {
+        let db = self.db();
+        let cx = Cx { app: self, db: &db };
+        for id in db::all(cx.db, "SELECT id FROM domains", [], |r| r.get::<_, i64>(0)).unwrap_or_default() {
+            if let Err(e) = provision::sync_domain(cx, id) {
+                eprintln!("resync of domain {id}: {e:?}");
+            }
+        }
+    }
+
     /// Drops expired sessions and old idempotency keys. Run every few minutes.
     pub fn sweep(&self) {
         let t = sys::now();

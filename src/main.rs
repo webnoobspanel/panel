@@ -138,7 +138,10 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let app = App::new(Config::from_env()).unwrap_or_else(|e| die(&format!("Cannot start: {e:?}")));
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        [] | ["serve"] => serve(Arc::new(app)),
+        [] | ["serve"] => {
+            app.resync();
+            serve(Arc::new(app))
+        }
         ["create-admin", username, email] => {
             if let Err(message) = create_admin(&app, username, email) {
                 die(&message);

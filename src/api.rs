@@ -182,6 +182,11 @@ pub fn routes() -> Router<ApiRoute> {
     });
     def!("DELETE", "/domains/:id/sftp", "Turn off SFTP for the site.", false, |c| ok(domains::serialize(c.cx, &domains::sftp_disable(c.cx, c.actor, c.id("id"))?)?));
 
+    def!("GET", "/domains/:id/logs", "The end of the site's access and error log (up to 64 KB each, updated every minute).", false, |c| {
+        let (_, access, error) = domains::logs(c.cx, c.actor, c.id("id"))?;
+        ok(json!({ "access": access, "error": error }))
+    });
+
     // ---- backups ----
     def!("GET", "/domains/:id/backups", "List the days a backup of the site's files exists for.", false, |c| ok(json!(backups::list(c.cx, c.actor, c.id("id"))?.1)));
     def!("POST", "/domains/:id/backups/restore", "Put the site's files back from a backup. Body: day (YYYY-MM-DD).", false, |c| {

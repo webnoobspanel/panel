@@ -35,6 +35,7 @@ from the repository root.
 | `restore/*.json` | Puts a site's files back from the nightly backup of the requested day. The current files are set aside and come back if unpacking fails. With `"database"` instead of `"domain"`: loads that database's dump of the day back into it (its tables are replaced, tables created since stay). Mail is not touched |
 | (nothing, once a minute) | Reports that it is alive and the systemd state of nginx, MariaDB, Postfix, Dovecot, OpenDKIM, cron, ssh and each PHP-FPM, for the admin's dashboard |
 | (nothing, once an hour) | Measures each site's folder with `du` and reports the sizes to the panel |
+| (nothing, once a minute) | Copies the last 64 KB of each site's nginx access and error log (`/var/log/nginx/wn-<domain>.*.log`, named in the vhost) to `status/logs/`, a folder only root and the panel's group can read |
 | (a site or database is deleted) | Its backups move to the archive and leave the panel's list, so a later owner of the same name cannot restore them |
 | `removed/<domain>.json` | Site directory is archived to `/var/lib/webnoobs-agent/archive/` and only then deleted. Skipped if the domain was added again |
 | `<kind>/*.json`, anything else | Handed to the plugin named `<kind>` |

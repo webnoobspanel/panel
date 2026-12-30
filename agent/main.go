@@ -5,6 +5,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -18,6 +19,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -31,11 +33,12 @@ import (
 )
 
 type Agent struct {
-	Generated, Vhosts, KeyFile, NginxDir, PHPDir, LEDir, Archive, Plugins, MailDir, ACMEEmail, WebUser, PanelUser, CronDir, BackupDir, StatusDir, DKIMUser string
-	BackupKeep                                                                                                                                             int
+	Generated, Vhosts, KeyFile, NginxDir, PHPDir, LEDir, Archive, Plugins, MailDir, ACMEEmail, WebUser, PanelUser, CronDir, BackupDir, StatusDir, DKIMUser, NginxLogs string
+	BackupKeep                                                                                                                                                        int
 
 	healthAt time.Time
 	usageAt  time.Time
+	logsAt   time.Time
 	bad      map[string]string // input path -> content that already failed, so a broken file is logged once
 	badSince time.Time
 }
@@ -70,6 +73,7 @@ func main() {
 	flag.StringVar(&a.BackupDir, "backup-dir", "/var/lib/webnoobs-agent/backups", "where the nightly backups go; empty turns them off")
 	flag.IntVar(&a.BackupKeep, "backup-keep", 7, "how many nightly backups to keep")
 	flag.StringVar(&a.DKIMUser, "dkim-user", "opendkim", "user that must be able to read the DKIM keys; empty leaves them to root")
+	flag.StringVar(&a.NginxLogs, "nginx-logs", "/var/log/nginx", "where nginx writes the per-site logs named in the vhosts")
 	interval := flag.Duration("interval", 5*time.Second, "time between passes")
 	once := flag.Bool("once", false, "run one pass and exit")
 	flag.Parse()
@@ -103,6 +107,7 @@ func (a *Agent) Pass() {
 	a.backup(time.Now())
 	a.health(time.Now())
 	a.usage(time.Now())
+	a.publishLogs(time.Now())
 }
 
 // health tells the panel once a minute that the agent is alive and which of
@@ -156,6 +161,66 @@ func (a *Agent) usage(now time.Time) {
 	raw, _ := json.Marshal(map[string]any{"at": now.Unix(), "kb": kb})
 	if err := writeAtomic(filepath.Join(a.StatusDir, "usage.json"), raw, 0o644); err != nil {
 		log.Printf("status: %v", err)
+	}
+}
+
+// tail returns the last max bytes of a file, starting at a line boundary.
+func tail(file string, max int64) []byte {
+	f, err := os.Open(file)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		return nil
+	}
+	cut := st.Size() > max
+	if cut {
+		f.Seek(-max, io.SeekEnd)
+	}
+	data, _ := io.ReadAll(io.LimitReader(f, max))
+	if i := bytes.IndexByte(data, '\n'); cut && i >= 0 {
+		data = data[i+1:]
+	}
+	return data
+}
+
+// publishLogs copies the end of each site's access and error log to where the
+// panel can read it, once a minute. Logs hold visitors' addresses, so the
+// folder is closed to everybody but the panel's group.
+func (a *Agent) publishLogs(now time.Time) {
+	if now.Sub(a.logsAt) < time.Minute {
+		return
+	}
+	dir := filepath.Join(a.StatusDir, "logs")
+	if a.logsAt.IsZero() {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			log.Printf("logs: %v", err)
+			return
+		}
+		os.Chmod(dir, 0o750)
+		if _, err := run("", "chown", "root:"+a.PanelUser, dir); err != nil {
+			log.Printf("logs: %v (the panel cannot show logs until its group may read %s)", err, dir)
+		}
+	}
+	a.logsAt = now
+	sites, _ := filepath.Glob(filepath.Join(a.Generated, "nginx", "*.conf"))
+	for _, f := range sites {
+		name := strings.TrimSuffix(filepath.Base(f), ".conf")
+		if !validHostname(name) {
+			continue
+		}
+		for _, kind := range []string{"access", "error"} {
+			data := tail(filepath.Join(a.NginxLogs, "wn-"+name+"."+kind+".log"), 64<<10)
+			dst := filepath.Join(dir, name+"."+kind+".log")
+			if old, err := os.ReadFile(dst); (err == nil && bytes.Equal(old, data)) || (err != nil && len(data) == 0) {
+				continue
+			}
+			if err := writeAtomic(dst, data, 0o644); err != nil {
+				log.Printf("logs: %v", err)
+			}
+		}
 	}
 }
 
@@ -280,6 +345,8 @@ func validateVhost(name, root string, conf []byte) (php string, ssl bool, err er
 		"server_name " + name + " www." + name + ";",
 		"root " + root + ";",
 		"index index.php index.html;",
+		"access_log /var/log/nginx/wn-" + name + ".access.log;",
+		"error_log /var/log/nginx/wn-" + name + ".error.log;",
 		"add_header X-Content-Type-Options nosniff always;",
 		"add_header Referrer-Policy strict-origin-when-cross-origin always;",
 		`location ~ /\.(?!well-known) { deny all; }`,
@@ -814,6 +881,8 @@ func (a *Agent) removed() {
 			log.Printf("removed: %s archived to %s", name, tarball)
 		}
 		a.retireBackups(name, name+".json")
+		os.Remove(filepath.Join(a.StatusDir, "logs", name+".access.log"))
+		os.Remove(filepath.Join(a.StatusDir, "logs", name+".error.log"))
 		run("", "userdel", siteUser(name)) // fails if the site never had an account; nothing to do then
 		os.Remove(m)
 		delete(a.bad, m)

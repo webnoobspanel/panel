@@ -217,6 +217,7 @@ label.check input { width: 20px; height: 20px; accent-color: var(--lime); paddin
 .code-input { font-size: 26px; letter-spacing: .3em; max-width: 280px; }
 .narrow-form { max-width: 620px; }
 
+pre.log { margin: 0; max-height: 60vh; overflow: auto; padding: 14px; border: 1px solid var(--line); border-radius: 10px; font-family: var(--mono); font-size: .85em; line-height: 1.5; white-space: pre; }
 .editor textarea { min-height: 62vh; resize: vertical; line-height: 1.55; tab-size: 4; white-space: pre; }
 
 details.pop { display: inline-block; position: relative; text-align: left; }

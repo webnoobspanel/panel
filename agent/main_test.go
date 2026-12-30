@@ -416,7 +416,7 @@ func TestSiteUserFailureKeepsTheVhostOut(t *testing.T) {
 	statOwner = siteUser("example.com")
 	put(t, filepath.Join(a2.Generated, "nginx", "example.com.conf"), golden(t, "plain.conf"))
 	a2.Pass()
-	if !exists(a2.vhostFile("example.com")) || ran(calls, "chown") || ran(calls, "setfacl") || ran(calls, "useradd") {
+	if !exists(a2.vhostFile("example.com")) || ran(calls, "chown -hR") || ran(calls, "setfacl") || ran(calls, "useradd") {
 		t.Errorf("walked a site that was already handed over: %q", *calls)
 	}
 }
@@ -800,5 +800,38 @@ func TestUsage(t *testing.T) {
 	a.usage(now.Add(30 * time.Minute))
 	if len(*calls) != n {
 		t.Error("measured again within the hour")
+	}
+}
+
+func TestPublishLogs(t *testing.T) {
+	a, calls := setup(t, nil)
+	a.NginxLogs = t.TempDir()
+	put(t, filepath.Join(a.Generated, "nginx", "example.com.conf"), golden(t, "plain.conf"))
+	long := strings.Repeat("203.0.113.9 GET /a-very-long-request-line-to-fill-the-log HTTP/1.1 200\n", 2000) // > 64 KiB
+	put(t, filepath.Join(a.NginxLogs, "wn-example.com.access.log"), []byte("first line\n"+long))
+	put(t, filepath.Join(a.NginxLogs, "wn-example.com.error.log"), []byte("[error] boom\n"))
+	put(t, filepath.Join(a.NginxLogs, "wn-ghost.com.error.log"), []byte("not a site\n"))
+	now := time.Unix(1767135600, 0)
+	a.publishLogs(now)
+	dir := filepath.Join(a.StatusDir, "logs")
+	access, _ := os.ReadFile(filepath.Join(dir, "example.com.access.log"))
+	errLog, _ := os.ReadFile(filepath.Join(dir, "example.com.error.log"))
+	if len(access) == 0 || len(access) > 64<<10 || !strings.HasPrefix(string(access), "203.0.113.9 GET") || string(errLog) != "[error] boom\n" {
+		t.Fatalf("access %d bytes starting %.20q, error %q", len(access), access, errLog)
+	}
+	if exists(filepath.Join(dir, "ghost.com.error.log")) || !ran(calls, "chown root:webnoobs "+dir) {
+		t.Errorf("ghost published or folder not closed; ran %q", *calls)
+	}
+	if st, _ := os.Stat(dir); runtime.GOOS != "windows" && st.Mode().Perm() != 0o750 {
+		t.Errorf("log folder is %v", st.Mode().Perm())
+	}
+	put(t, filepath.Join(a.NginxLogs, "wn-example.com.error.log"), []byte("[error] boom\n[error] again\n"))
+	a.publishLogs(now.Add(30 * time.Second))
+	if got, _ := os.ReadFile(filepath.Join(dir, "example.com.error.log")); string(got) != "[error] boom\n" {
+		t.Error("published again within the minute")
+	}
+	a.publishLogs(now.Add(61 * time.Second))
+	if got, _ := os.ReadFile(filepath.Join(dir, "example.com.error.log")); !strings.HasSuffix(string(got), "again\n") {
+		t.Error("did not pick up the new line")
 	}
 }

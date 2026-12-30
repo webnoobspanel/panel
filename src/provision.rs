@@ -54,6 +54,8 @@ const SERVER_NAME: &str = "    server_name @NAME@ www.@NAME@;\n";
 const LOCATIONS: &str = r#"
     root @ROOT@;
     index index.php index.html;
+    access_log /var/log/nginx/wn-@NAME@.access.log;
+    error_log /var/log/nginx/wn-@NAME@.error.log;
 
     add_header X-Content-Type-Options nosniff always;
     add_header Referrer-Policy strict-origin-when-cross-origin always;

@@ -32,6 +32,7 @@ fn tour(site: &Site, lang: &str) -> Vec<Reply> {
     pages.push(c.get("/domains/1/mail"));
     c.post("/domains/1/forwards/1/delete", &[]);
     pages.push(c.get("/domains/1/mail"));
+    pages.push(c.get("/domains/1/logs"));
     pages.push(c.post("/domains/1/sftp", &[]));
     c.get("/domains/1");
     c.post("/domains/1/sftp/disable", &[]);
