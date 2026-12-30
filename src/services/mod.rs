@@ -1,5 +1,6 @@
 // Business logic and permission checks, shared by the web UI, the API and the CLI.
 
+pub mod cron;
 pub mod databases;
 pub mod domains;
 pub mod files;

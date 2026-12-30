@@ -12,7 +12,7 @@ systemctl enable --now webnoobs-agent
 ```
 
 Needs on the host (Debian 12+): `nginx`, `php8.x-fpm`, `certbot`, `mariadb-server`
-(root over the unix socket), `openssl`, `tar`, `acl`, and for mail `postfix` + `dovecot`.
+(root over the unix socket), `openssl`, `tar`, `acl`, `cron`, and for mail `postfix` + `dovecot`.
 `webnoobs-agent -h` lists every path flag. `-once` runs a single pass.
 
 To test panel and agent together (Linux; nginx, certbot and mysql are replaced
@@ -27,6 +27,7 @@ from the repository root.
 | file disappears | vhost and PHP pool removed |
 | `databases/*.json` | `create` / `password` / `drop` through the `mysql` client. Password is decrypted with the panel key, never written to disk |
 | `mail/*.json` | `set` / `delete`. Maintains `/etc/webnoobs/mail/passwd` (Dovecot passwd-file, SHA512-CRYPT) and `mailboxes` + `domains` (Postfix maps, `postmap`ped) |
+| `cron/<domain>.json` | The site's scheduled tasks, installed as `/etc/cron.d/wn-<hash>`. Every task runs as the site's own account in its web root. Schedules are five plain cron fields; a list with anything else is not installed at all |
 | `removed/<domain>.json` | Site directory is archived to `/var/lib/webnoobs/archive/` and only then deleted. Skipped if the domain was added again |
 | `<kind>/*.json`, anything else | Handed to the plugin named `<kind>` |
 
@@ -83,6 +84,6 @@ has no pages for them yet:
 |---|---|
 | DNS zones | Not managed. Customers keep DNS at their registrar (see the main README) |
 | FTP / SSH accounts | None. Files are edited in the panel's file manager. Each site has a Unix account, but it has no password and no shell |
-| Cron jobs, backups and restore | None. Removed sites are archived once; there are no scheduled backups |
+| Backups and restore | None. Removed sites are archived once; there are no scheduled backups (a customer can schedule their own with a task) |
 | Firewall, fail2ban, statistics, webmail, spam filter, DKIM signing | Install and configure on the host yourself |
 | App installers (WordPress toolkit), Git deploy, Docker | None |

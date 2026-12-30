@@ -25,6 +25,7 @@ fn the_agent_applies_what_the_panel_writes() {
     root.post("/domains/1/settings", &[("php_version", "8.3"), ("ssl_enabled", "on"), ("force_https", "on")]);
     root.post("/domains", &[("name", "gone.com"), ("php_version", "8.3")]);
     root.post("/domains/1/mail", &[("local_part", "hello"), ("password", "a good mailbox pass"), ("quota_mb", "500")]);
+    root.post("/domains/1/cron", &[("schedule", "*/5 * * * *"), ("command", "php cron.php")]);
     root.get("/databases");
     let created = root.post("/databases", &[("name", "shop")]);
     let db_password = between(&created.text, r#"id="db-secret">"#, "<").unwrap().to_string();
@@ -52,7 +53,7 @@ fn the_agent_applies_what_the_panel_writes() {
     let out = Command::new(agent)
         .args(["-once", "-generated", &path("generated"), "-vhosts", &path("vhosts"), "-key", &path("secret.key")])
         .args(["-nginx-dir", &path("etc/nginx"), "-php-dir", &path("etc/php"), "-letsencrypt-dir", &path("etc/letsencrypt")])
-        .args(["-archive", &path("archive"), "-plugins", &path("plugins"), "-mail-dir", &path("mail")])
+        .args(["-archive", &path("archive"), "-plugins", &path("plugins"), "-mail-dir", &path("mail"), "-cron-dir", &path("etc/cron.d")])
         .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()))
         .env("WN_LOG", &log)
         .env_remove("PANEL_SECRET")
@@ -81,6 +82,10 @@ fn the_agent_applies_what_the_panel_writes() {
 
     let passwd = fs::read_to_string(dir.join("mail/passwd")).expect(&agent_log);
     assert!(passwd.starts_with("hello@example.com:{SHA512-CRYPT}$6$") && passwd.contains("storage=500M"), "{passwd}");
+
+    // The scheduled task runs as that account, in the site's web root.
+    let tab = fs::read_to_string(dir.join("etc/cron.d").join(user)).expect(&agent_log);
+    assert!(tab.ends_with(&format!("*/5 * * * * {user} cd {} && php cron.php\n", path("vhosts/example.com/httpdocs"))), "{tab}");
 
     // The deleted site was archived before its files went away.
     assert!(!dir.join("vhosts/gone.com").exists(), "{agent_log}");

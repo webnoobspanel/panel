@@ -134,7 +134,28 @@ pub fn sync_domain(cx: Cx, domain_id: i64) -> Res<()> {
     // A suspended account takes all of its sites offline without touching each domain's own status.
     let vhost = Vhost { name: &name, php_version: &php, ssl_enabled: ssl, force_https: force, suspended: owner_suspended || status == "suspended" };
     let conf = nginx_config(&cx.app.cfg, &vhost)?;
-    write_atomic(&cx.app.cfg.generated_dir.join("nginx").join(format!("{}.conf", hostname(&name)?)), &conf)
+    let generated = &cx.app.cfg.generated_dir;
+    write_atomic(&generated.join("nginx").join(format!("{}.conf", hostname(&name)?)), &conf)?;
+
+    // Scheduled tasks are declarative like the vhost: the file lists what should run. A suspended site runs nothing.
+    let jobs = match vhost.suspended {
+        true => Vec::new(),
+        false => db::all(cx.db, "SELECT schedule, command FROM cron_jobs WHERE domain_id = ? ORDER BY id", [domain_id], |r| {
+            Ok(json!({ "schedule": r.get::<_, String>(0)?, "command": r.get::<_, String>(1)? }))
+        })?,
+    };
+    let file = generated.join("cron").join(format!("{name}.json"));
+    if jobs.is_empty() {
+        return remove_if_there(&file);
+    }
+    write_atomic(&file, &format!("{}\n", json!({ "jobs": jobs })))
+}
+
+fn remove_if_there(file: &Path) -> Res<()> {
+    match fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
 }
 
 pub fn create_docroot(cfg: &Config, domain: &str) -> Res<()> {
@@ -188,10 +209,8 @@ pub fn write_mail_job(cx: Cx, action: &str, local_part: &str, domain: &str, pass
 pub fn remove_domain_config(cx: Cx, domain: &str) -> Res<()> {
     let name = hostname(domain)?;
     let generated = &cx.app.cfg.generated_dir;
-    match fs::remove_file(generated.join("nginx").join(format!("{name}.conf"))) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-        _ => {}
-    }
+    remove_if_there(&generated.join("nginx").join(format!("{name}.conf")))?;
+    remove_if_there(&generated.join("cron").join(format!("{name}.json")))?;
     // Web content is kept on purpose: the agent archives it before deleting.
     let marker = json!({ "domain": name, "removedAt": iso(now()) });
     write_atomic(&generated.join("removed").join(format!("{name}.json")), &format!("{marker}\n"))

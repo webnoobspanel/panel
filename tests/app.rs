@@ -454,3 +454,46 @@ fn sessions_can_be_listed_and_revoked() {
     assert_eq!(laptop.get("/").status, 303);
     assert_eq!(site.count("SELECT COUNT(*) FROM sessions"), 0);
 }
+
+#[test]
+fn scheduled_tasks_are_validated_scoped_and_written_for_the_agent() {
+    let site = site();
+    let id = with_alice_domain(&site);
+    site.user("root", "admin");
+    let file = site.dir.join("generated/cron/alice-shop.com.json");
+    let mut alice = site.login("alice");
+    alice.get(&format!("/domains/{id}/cron"));
+    assert_eq!(alice.post(&format!("/domains/{id}/cron"), &[("schedule", " */5  * * * * "), ("command", "php cron.php")]).status, 303);
+    let page = alice.get(&format!("/domains/{id}/cron"));
+    assert!(page.text.contains("*/5 * * * *") && page.text.contains("php cron.php"));
+    assert_eq!(fs::read_to_string(&file).unwrap().trim(), r#"{"jobs":[{"command":"php cron.php","schedule":"*/5 * * * *"}]}"#);
+
+    // Nothing that could become a second cron line, another user or a cron special gets stored.
+    for (schedule, command) in [("* * * * * root", "id"), ("@reboot", "id"), ("* * * *", "id"), ("* * * * *", "date +%H"), ("* * * * *", "a\nroot b"), ("* * * * *", " "), ("*/5 * * * x", "id")] {
+        alice.post(&format!("/domains/{id}/cron"), &[("schedule", schedule), ("command", command)]);
+    }
+    assert_eq!(site.count("SELECT COUNT(*) FROM cron_jobs"), 1);
+
+    // Another customer can neither see nor add nor delete.
+    let mut mallory = site.login("mallory");
+    assert_eq!(mallory.get(&format!("/domains/{id}/cron")).status, 404);
+    mallory.post(&format!("/domains/{id}/cron"), &[("schedule", "* * * * *"), ("command", "id")]);
+    mallory.post(&format!("/domains/{id}/cron/1/delete"), &[]);
+    assert_eq!(site.count("SELECT COUNT(*) FROM cron_jobs"), 1);
+
+    // A suspended site runs nothing; unsuspending brings the tasks back.
+    let mut root = site.login("root");
+    root.get(&format!("/domains/{id}"));
+    root.post(&format!("/domains/{id}/status"), &[("status", "suspended")]);
+    assert!(!file.exists());
+    root.post(&format!("/domains/{id}/status"), &[("status", "active")]);
+    assert!(file.exists());
+
+    alice.get(&format!("/domains/{id}/cron"));
+    alice.post(&format!("/domains/{id}/cron/1/delete"), &[]);
+    assert!(!file.exists(), "no tasks, no file");
+    alice.post(&format!("/domains/{id}/cron"), &[("schedule", "0 3 * * *"), ("command", "sh backup.sh")]);
+    alice.post(&format!("/domains/{id}/delete"), &[]);
+    assert!(!file.exists(), "deleting the domain removes its tasks");
+    assert_eq!(site.count("SELECT COUNT(*) FROM cron_jobs"), 0);
+}

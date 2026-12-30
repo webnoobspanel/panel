@@ -10,7 +10,7 @@ use crate::db;
 use crate::error::{http, Error, Res};
 use crate::files::Entry;
 use crate::http::{client_ip, Match, Params, Req, Resp, Router};
-use crate::services::{databases, domains, files, mailboxes, tokens, users, Actor};
+use crate::services::{cron, databases, domains, files, mailboxes, tokens, users, Actor};
 use crate::sys::{self, iso, now};
 use crate::validate::{self as v, Input};
 use crate::Cx;
@@ -145,6 +145,20 @@ pub fn routes() -> Router<ApiRoute> {
         ok(domains::serialize(c.cx, &domains::set_status(c.cx, c.actor, c.id("id"), "active")?)?)
     });
     def!("DELETE", "/domains/:id", "Delete a domain and its mailboxes.", false, |c| ok(domains::serialize(c.cx, &domains::remove(c.cx, c.actor, c.id("id"))?)?));
+
+    // ---- scheduled tasks ----
+    def!("GET", "/domains/:id/cron", "List the scheduled tasks of a domain.", false, |c| {
+        let (domain, jobs) = cron::list(c.cx, c.actor, c.id("id"))?;
+        ok(jobs.iter().map(|j| cron::serialize(j, &domain)).collect())
+    });
+    def!("POST", "/domains/:id/cron", "Create a scheduled task. Body: schedule (five cron fields), command.", false, |c| {
+        let (domain, job) = cron::create(c.cx, c.actor, c.id("id"), &c.body)?;
+        created(cron::serialize(&job, &domain))
+    });
+    def!("DELETE", "/domains/:id/cron/:jobId", "Delete a scheduled task.", false, |c| {
+        let (domain, job) = cron::remove(c.cx, c.actor, c.id("id"), c.id("jobId"))?;
+        ok(cron::serialize(&job, &domain))
+    });
 
     // ---- mailboxes ----
     def!("GET", "/domains/:id/mailboxes", "List mailboxes of a domain.", false, |c| {

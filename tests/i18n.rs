@@ -23,6 +23,8 @@ fn tour(site: &Site, lang: &str) -> Vec<Reply> {
     pages.push(c.get("/domains"));
     c.post("/domains/1/mail", &[("local_part", "hello"), ("password", "a good mailbox pass"), ("quota_mb", "500")]);
     c.post("/domains/1/files/mkdir", &[("dir", ""), ("name", "assets")]);
+    c.post("/domains/1/cron", &[("schedule", "*/5 * * * *"), ("command", "php cron.php")]);
+    c.post("/domains/1/cron", &[("schedule", "nope"), ("command", "php cron.php")]);
     c.post("/domains/1/settings", &[("php_version", "8.3"), ("ssl_enabled", "on")]);
     c.get("/databases");
     pages.push(c.post("/databases", &[("name", "shop"), ("domain_id", "1")]));
@@ -56,7 +58,7 @@ fn tour(site: &Site, lang: &str) -> Vec<Reply> {
     anon.post("/login", &[("username", "root"), ("password", &password_of("root"))]);
     pages.push(anon.get("/login/2fa"));
     pages.push(anon.post("/login/2fa", &[("code", "000000")]));
-    for url in ["/", "/domains", "/domains/1", "/domains/1/mail", "/domains/1/files", "/domains/1/files/edit?path=index.html", "/databases", "/users", "/activity", "/account", "/account/password", "/api-reference", "/nope"] {
+    for url in ["/", "/domains", "/domains/1", "/domains/1/mail", "/domains/1/files", "/domains/1/files/edit?path=index.html", "/domains/1/cron", "/databases", "/users", "/activity", "/account", "/account/password", "/api-reference", "/nope"] {
         let page = c.get(url);
         assert!(page.status == 200 || url == "/nope", "{url}: {}", page.status);
         pages.push(page);

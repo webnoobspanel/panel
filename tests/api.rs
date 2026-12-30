@@ -261,6 +261,15 @@ fn databases_and_mailboxes_one_time_passwords_no_hashes_in_output() {
     assert_eq!(call(&site, &admin, "DELETE", &one, None).status, 200);
     assert_eq!(call(&site, &admin, "GET", &one, None).status, 404);
 
+    // Scheduled tasks.
+    let tasks = format!("/domains/{domain_id}/cron");
+    let task = call(&site, &admin, "POST", &tasks, Some(json!({ "schedule": "*/10 * * * *", "command": "php artisan schedule:run" })));
+    assert_eq!(task.status, 201, "{}", task.text);
+    assert_eq!(call(&site, &admin, "POST", &tasks, Some(json!({ "schedule": "@daily", "command": "id" }))).status, 422);
+    assert_eq!(call(&site, &admin, "GET", &tasks, None).json()["data"][0]["command"], "php artisan schedule:run");
+    assert_eq!(call(&site, &admin, "DELETE", &format!("{tasks}/{}", task.json()["data"]["id"]), None).status, 200);
+    assert_eq!(call(&site, &admin, "GET", &tasks, None).json()["data"], json!([]));
+
     let users = call(&site, &admin, "GET", "/users", None);
     assert!(!users.text.contains("scrypt") && !users.text.contains("totp_secret") && !users.text.contains("password_hash"));
 }

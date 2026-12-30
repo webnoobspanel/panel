@@ -24,6 +24,7 @@ cargo test                                                         # unit, end-t
 |---|---|
 | Domains | Add/remove, PHP version (8.1–8.4), HTTPS + force-redirect, suspend (admin), per-customer domain limits. DNS is not managed here (see below) |
 | Mail | Mailboxes with quotas, password reset |
+| Scheduled tasks | Cron jobs per domain, run as the site's own system user |
 | Languages | English and German; follows the browser language, switchable in the footer |
 | Databases | MySQL DB + user per database, username-prefixed. The generated password is shown once |
 | Files | Browse, create, edit text files and folders, delete. Confined to the domain's `httpdocs` |
@@ -85,12 +86,13 @@ cargo test                                                         # unit, end-t
               nginx/<domain>.conf
               databases/<ts>-<action>-<name>.json   (password sealed with secret.key)
               mail/<ts>-<action>-<address>.json     (password sealed with secret.key)
+              cron/<domain>.json                    (the site's scheduled tasks)
               removed/<domain>.json
                     │ watched by
                     ▼
             agent (root, separate process)
               nginx -t && reload
-              PHP-FPM pools · Let's Encrypt certificates
+              one Unix account per site · PHP-FPM pools · Let's Encrypt certificates · cron
               CREATE/DROP USER/DATABASE · Dovecot/Postfix mailboxes
               archive removed docroots · your own plugins
 ```

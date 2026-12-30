@@ -5,7 +5,7 @@ use std::path::Path;
 // Each entry runs once, in order, inside a transaction. PRAGMA user_version
 // records how far a database has got. Never edit a released migration; add a new one.
 // 1 and 2 are byte-for-byte the Node panel's, so its databases open unchanged.
-const MIGRATIONS: [&str; 2] = [include_str!("../migrations/001.sql"), include_str!("../migrations/002.sql")];
+const MIGRATIONS: [&str; 3] = [include_str!("../migrations/001.sql"), include_str!("../migrations/002.sql"), include_str!("../migrations/003.sql")];
 
 pub fn schema_version() -> usize {
     MIGRATIONS.len()

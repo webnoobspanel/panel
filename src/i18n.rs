@@ -463,8 +463,11 @@ mod tests {
                     rest = &body[end + hashes.len()..];
                 }
                 plain.push_str(rest);
-                // Ordinary strings that read like a sentence are messages shown to people.
-                for literal in plain.split('"').skip(1).step_by(2) {
+                // Ordinary strings that read like a sentence are messages shown to people; html!("…") is a template too.
+                for (before, literal) in plain.split('"').collect::<Vec<_>>().chunks(2).filter(|c| c.len() == 2).map(|c| (c[0], c[1])) {
+                    if before.ends_with("html!(") {
+                        translate_template(d, literal);
+                    }
                     let sentence = literal.starts_with(|c: char| c.is_uppercase() || c == '{') && literal.contains(' ') && literal.ends_with(['.', '?', '!']);
                     let internal = ["SELECT ", "UPDATE ", "DELETE ", "INSERT ", "{SELECT}", "Refusing to serve", "Set PANEL_ORIGIN"].iter().any(|p| literal.starts_with(p));
                     if sentence && !internal && !literal.contains('\\') {

@@ -14,7 +14,7 @@ use crate::{html, Rq};
 use serde_json::json;
 
 pub fn domain_tabs(domain: &Domain, active: &str) -> Html {
-    let tabs: Vec<Html> = [("", "Settings", "settings"), ("/mail", "Mail", "mail"), ("/files", "Files", "files")]
+    let tabs: Vec<Html> = [("", "Settings", "settings"), ("/mail", "Mail", "mail"), ("/files", "Files", "files"), ("/cron", "Scheduled tasks", "cron")]
         .iter()
         .map(|(suffix, label, key)| html!(r#"<a href="/domains/{}{}"{}>{}</a>"#, domain.id, suffix, on(*key == active, r#" aria-current="page""#), tr(label)))
         .collect();
