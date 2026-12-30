@@ -33,8 +33,8 @@ import (
 )
 
 type Agent struct {
-	Generated, Vhosts, KeyFile, NginxDir, PHPDir, LEDir, Archive, Plugins, MailDir, ACMEEmail, WebUser, PanelUser, CronDir, BackupDir, StatusDir, DKIMUser, NginxLogs string
-	BackupKeep                                                                                                                                                        int
+	Generated, Vhosts, KeyFile, NginxDir, PHPDir, LEDir, Archive, Plugins, MailDir, ACMEEmail, WebUser, PanelUser, CronDir, BackupDir, StatusDir, DKIMUser, DovecotGroup, NginxLogs string
+	BackupKeep                                                                                                                                                                      int
 
 	healthAt time.Time
 	usageAt  time.Time
@@ -73,6 +73,7 @@ func main() {
 	flag.StringVar(&a.BackupDir, "backup-dir", "/var/lib/webnoobs-agent/backups", "where the nightly backups go; empty turns them off")
 	flag.IntVar(&a.BackupKeep, "backup-keep", 7, "how many nightly backups to keep")
 	flag.StringVar(&a.DKIMUser, "dkim-user", "opendkim", "user that must be able to read the DKIM keys; empty leaves them to root")
+	flag.StringVar(&a.DovecotGroup, "dovecot-group", "dovecot", "group that must be able to read the mailbox password file; empty leaves it to root")
 	flag.StringVar(&a.NginxLogs, "nginx-logs", "/var/log/nginx", "where nginx writes the per-site logs named in the vhosts")
 	interval := flag.Duration("interval", 5*time.Second, "time between passes")
 	once := flag.Bool("once", false, "run one pass and exit")
@@ -724,7 +725,8 @@ func mailFiles(boxes map[string]mailbox) (passwd, mailboxes, domains string) {
 	seen := map[string]bool{}
 	for _, addr := range addrs {
 		local, domain, _ := strings.Cut(addr, "@")
-		passwd += fmt.Sprintf("%s:%s::::::userdb_quota_rule=*:storage=%dM\n", addr, boxes[addr].hash, boxes[addr].quota)
+		// Both spellings of the quota: Dovecot 2.3 reads the first and 2.4 the second; each ignores the other.
+		passwd += fmt.Sprintf("%s:%s::::::userdb_quota_rule=*:storage=%dM userdb_quota_storage_size=%dM\n", addr, boxes[addr].hash, boxes[addr].quota, boxes[addr].quota)
 		mailboxes += fmt.Sprintf("%s %s/%s/\n", addr, domain, local)
 		if !seen[domain] {
 			seen[domain] = true
@@ -855,6 +857,12 @@ func (a *Agent) mailJob(raw []byte) error {
 		}
 		if err := writeAtomic(filepath.Join(a.MailDir, file), []byte(content), mode); err != nil {
 			return err
+		}
+	}
+	// Dovecot 2.4 checks passwords as its own user, not as root.
+	if a.DovecotGroup != "" {
+		if _, err := run("", "chown", "root:"+a.DovecotGroup, filepath.Join(a.MailDir, "passwd")); err != nil {
+			log.Printf("mail: %v (Dovecot cannot read the passwords until this is fixed)", err)
 		}
 	}
 	for _, m := range []string{"mailboxes", "domains"} {

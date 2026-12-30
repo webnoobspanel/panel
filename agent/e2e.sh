@@ -9,7 +9,7 @@
 # per check and exits non-zero if any failed.
 set -u
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq >/dev/null && apt-get install -y -qq nginx php8.4-fpm php8.4-mysql mariadb-server postfix acl cron curl openssl gzip procps >/dev/null 2>&1 || { echo "FAIL install"; exit 1; }
+apt-get update -qq >/dev/null && apt-get install -y -qq nginx php8.4-fpm php8.4-mysql mariadb-server postfix acl cron curl openssl gzip procps openssh-server openssh-client sshpass dovecot-core >/dev/null 2>&1 || { echo "FAIL install"; exit 1; }
 
 # Containers have no systemd: map the two things the agent asks of it onto the init scripts.
 cat > /usr/local/bin/systemctl <<'S'
@@ -24,6 +24,24 @@ chmod 755 /usr/local/bin/systemctl
 service mariadb start >/dev/null; service nginx start >/dev/null; service php8.4-fpm start >/dev/null
 rm -f /etc/nginx/sites-enabled/default
 useradd --system --user-group webnoobs
+
+# sshd, set up exactly as the README says.
+sed -n '/^Match Group webnoobs-sftp/,/^```/p' /src/README.md | grep -v '^```' > /etc/ssh/sshd_config.d/webnoobs.conf
+mkdir -p /run/sshd && /usr/sbin/sshd
+sftp_as() { sshpass -p "$PLAIN" sftp -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PreferredAuthentications=password -o BatchMode=no -b - "$1@127.0.0.1"; }
+
+# Dovecot, set up exactly as the README says.
+useradd --system --user-group --home-dir /var/vmail --create-home vmail
+sed -i 's/^!include auth-system.conf.ext/#&/' /etc/dovecot/conf.d/10-auth.conf
+sed -n '/^# \/etc\/dovecot\/conf.d\/99-webnoobs.conf/,/^```/p' /src/README.md | grep -v '^```' > /etc/dovecot/conf.d/99-webnoobs.conf
+
+# Let's Encrypt needs a public name. This stand-in issues a self-signed certificate where certbot would put the real one.
+cat > /usr/local/bin/certbot <<'S'
+#!/bin/sh
+while [ $# -gt 0 ]; do case "$1" in -d) [ -z "${d:-}" ] && d="$2";; --config-dir) c="$2";; esac; shift; done
+mkdir -p "${c:-/etc/letsencrypt}/live/$d" && cd "${c:-/etc/letsencrypt}/live/$d" && openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$d" -keyout privkey.pem -out fullchain.pem 2>/dev/null
+S
+chmod 755 /usr/local/bin/certbot
 
 G=/var/lib/webnoobs/generated; V=/var/www/vhosts; S=/var/lib/webnoobs-agent/status; B=/var/lib/webnoobs-agent/backups
 SEALED="v1.IEcX7qdy1-pSp2wZ.XB-5yFujNh2v7sx0JZai3Q.zPcn6Ezp6CLHjLQ"; PLAIN="Abc-123_x.Y"   # sealed with PANEL_SECRET=test
@@ -60,7 +78,13 @@ check "the database exists and its user can log in"                       'maria
 check "that user sees no other database"                                  '! mariadb -ualice_shop -p"$PLAIN" -e "USE mysql"'
 check "the scheduled task is installed for the site account"              'grep -q "^\*/5 \* \* \* \* $U cd $V/example.com/httpdocs && php cron.php$" /etc/cron.d/$U'
 check "SFTP: password set, in the group, still no shell"                  'passwd -S $U | grep -q " P " && id -nG $U | grep -qw webnoobs-sftp && getent passwd $U | grep -q nologin'
+check "SFTP login works and lands in the site's folder"                    'echo "put /etc/hostname via-sftp.txt" | sftp_as $U && [ "$(stat -c %U $V/example.com/httpdocs/../via-sftp.txt)" = "$U" ]'
+check "SFTP cannot reach the other site"                                  '! echo "ls $V/other.com/httpdocs" | sftp_as $U'
+check "the SFTP password opens no shell"                                  '! sshpass -p "$PLAIN" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null $U@127.0.0.1 id | grep -q uid'
 check "mailbox is in the Dovecot passwd file, hashed"                     'grep -q "^info@example.com:{SHA512-CRYPT}\\\$6\\\$" /etc/webnoobs/mail/passwd'
+dovecot >/dev/null 2>&1; sleep 1
+check "Dovecot accepts the mailbox password and no other"                 'doveadm auth test info@example.com "$PLAIN" | grep -q "auth succeeded" && doveadm auth test info@example.com wrong | grep -q "auth failed"'
+check "Dovecot enforces the mailbox quota (100 MB)"                       'doveadm quota get -u info@example.com | grep -q "STORAGE *0 *102400 "'
 check "Postfix maps were built"                                           '[ -s /etc/webnoobs/mail/mailboxes.db ] && [ -s /etc/webnoobs/mail/forwards.db ]'
 check "catch-all spares the mailbox"                                      'grep -qx "info@example.com info@example.com" /etc/webnoobs/mail/forwards && grep -qx "@example.com all@example.org" /etc/webnoobs/mail/forwards'
 check "DKIM key and DNS record exist"                                     'openssl rsa -in /etc/webnoobs/mail/dkim/example.com.key -check -noout && grep -q "^v=DKIM1; k=rsa; p=MIIB" $S/dkim/example.com.txt'
@@ -87,13 +111,16 @@ fi
 check "the visit shows up in the published access log"                    'grep -q "GET / " $S/logs/example.com.access.log'
 check "published logs are closed to other accounts"                       '! su -s /bin/sh $O -c "cat $S/logs/example.com.access.log" && su -s /bin/sh webnoobs -c "cat $S/logs/example.com.access.log"'
 
-# A changed limit reaches PHP; a removed site disappears.
-sed -i 's/client_max_body_size 32m/client_max_body_size 128m/; s/memory_limit=256M/memory_limit=512M/' $G/nginx/example.com.conf
+# HTTPS with a forced redirect, changed limits; a removed site disappears.
+sed "s/php8.3/php8.4/; s/client_max_body_size 32m/client_max_body_size 128m/; s/memory_limit=256M/memory_limit=512M/" /src/testdata/force-https.conf > $G/nginx/example.com.conf
+https() { curl -sk --resolve example.com:443:127.0.0.1 https://example.com/; }
 rm $G/nginx/other.com.conf; echo '{}' > $G/removed/other.com.json
 echo '{"action":"disable","domain":"example.com","password":null}' > $G/sftp/3-000001-disable.json
 echo '{"action":"drop","name":"alice_shop","user":"alice_shop"}' > $G/databases/3-000001-drop.json
 agent
-check "changed limits reach PHP"                                          '[ "$(page example.com)" = "php-ok 512M 128M $U" ]'
+check "HTTPS serves the site with the changed limits"                     '[ "$(https)" = "php-ok 512M 128M $U" ]'
+check "plain HTTP redirects to HTTPS"                                     'curl -sI -H "Host: example.com" http://127.0.0.1/ | grep -qi "^location: https://example.com/"'
+check "SFTP login is refused once it is off"                              '! echo "ls" | sftp_as $U'
 check "the removed site is gone: files, account, vhost"                   '[ ! -e $V/other.com ] && ! id $O && [ ! -e /etc/nginx/sites-enabled/other.com.conf ] && ls /var/lib/webnoobs-agent/archive/other.com-*.tar.gz'
 check "SFTP off: account locked and out of the group"                     'passwd -S $U | grep -q " L " && ! id -nG $U | grep -qw webnoobs-sftp'
 check "the dropped database and its backups are gone from the list"       '! mariadb -e "USE alice_shop" && [ ! -e $S/backups/db/alice_shop.json ]'

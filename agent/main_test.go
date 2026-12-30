@@ -282,6 +282,7 @@ func TestDatabaseJob(t *testing.T) {
 
 func TestMailJob(t *testing.T) {
 	a, calls := setup(t, nil)
+	a.DovecotGroup = "dovecot"
 	n := 0
 	job := func(body string) {
 		n++
@@ -290,7 +291,10 @@ func TestMailJob(t *testing.T) {
 	}
 	job(`{"action":"set","address":"info@example.com","password":"` + sealed + `","quota_mb":1024}`)
 	passwd, _ := os.ReadFile(filepath.Join(a.MailDir, "passwd"))
-	if string(passwd) != "info@example.com:{SHA512-CRYPT}$6$salt$hash-of-"+sealedPlain+"::::::userdb_quota_rule=*:storage=1024M\n" {
+	if !ran(calls, "chown root:dovecot "+filepath.Join(a.MailDir, "passwd")) {
+		t.Errorf("password file not handed to Dovecot; ran %q", *calls)
+	}
+	if string(passwd) != "info@example.com:{SHA512-CRYPT}$6$salt$hash-of-"+sealedPlain+"::::::userdb_quota_rule=*:storage=1024M userdb_quota_storage_size=1024M\n" {
 		t.Fatalf("passwd: %s", passwd)
 	}
 	if m, _ := os.ReadFile(filepath.Join(a.MailDir, "mailboxes")); string(m) != "info@example.com example.com/info/\n" || !ran(calls, "postmap") {
@@ -300,7 +304,7 @@ func TestMailJob(t *testing.T) {
 	// Quota change without a password keeps the hash.
 	job(`{"action":"set","address":"info@example.com","password":null,"quota_mb":50}`)
 	passwd, _ = os.ReadFile(filepath.Join(a.MailDir, "passwd"))
-	if !strings.Contains(string(passwd), "hash-of-"+sealedPlain+"::::::userdb_quota_rule=*:storage=50M") {
+	if !strings.Contains(string(passwd), "hash-of-"+sealedPlain+"::::::userdb_quota_rule=*:storage=50M userdb_quota_storage_size=50M\n") {
 		t.Fatalf("passwd: %s", passwd)
 	}
 

@@ -73,7 +73,7 @@ fn the_agent_applies_what_the_panel_writes() {
     let out = Command::new(agent)
         .args(["-once", "-generated", &path("generated"), "-vhosts", &path("vhosts"), "-key", &path("secret.key")])
         .args(["-nginx-dir", &path("etc/nginx"), "-php-dir", &path("etc/php"), "-letsencrypt-dir", &path("etc/letsencrypt")])
-        .args(["-archive", &path("archive"), "-plugins", &path("plugins"), "-mail-dir", &path("mail"), "-cron-dir", &path("etc/cron.d"), "-backup-dir", &path("backups"), "-status", &path("status"), "-dkim-user", ""])
+        .args(["-archive", &path("archive"), "-plugins", &path("plugins"), "-mail-dir", &path("mail"), "-cron-dir", &path("etc/cron.d"), "-backup-dir", &path("backups"), "-status", &path("status"), "-dkim-user", "", "-dovecot-group", ""])
         .env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()))
         .env("WN_LOG", &log)
         .env_remove("PANEL_SECRET")

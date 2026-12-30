@@ -26,7 +26,7 @@ from the repository root.
 | `nginx/<domain>.conf` | Checked line by line against the exact set of lines the panel may emit for that domain. Creates a Unix account for the site (`wn-<hash>`), hands it the site's folder (the panel and nginx get in through ACLs) and runs the site's own PHP-FPM pool as that account, so one customer's code cannot read another's files. Then gets a Let's Encrypt certificate when HTTPS is on and none exists, installs the file as `sites-enabled/webnoobs-<domain>.conf`, runs `nginx -t`, rolls back on failure, reloads |
 | file disappears | vhost and PHP pool removed |
 | `databases/*.json` | `create` / `password` / `drop` through the `mysql` client. Password is decrypted with the panel key, never written to disk |
-| `mail/*.json` | `set` / `delete`. Maintains `/etc/webnoobs/mail/passwd` (Dovecot passwd-file, SHA512-CRYPT) and `mailboxes` + `domains` (Postfix maps, `postmap`ped) |
+| `mail/*.json` | `set` / `delete`. Maintains `/etc/webnoobs/mail/passwd` (Dovecot passwd-file, SHA512-CRYPT, readable by root and the group `dovecot`) and `mailboxes` + `domains` (Postfix maps, `postmap`ped) |
 | `cron/<domain>.json` | The site's scheduled tasks, installed as `/etc/cron.d/wn-<hash>`. Every task runs as the site's own account in its web root. Schedules are five plain cron fields; a list with anything else is not installed at all |
 | (nothing, once a day after 03:00) | Backup: one `tar.gz` per site and one `mysqldump` of all databases plus one per database in `/var/lib/webnoobs-agent/backups/`, the newest 7 kept (`-backup-keep`). Mailboxes are not included |
 | `forwards/<domain>.json` | The domain's mail forwards. Becomes the Postfix alias table `/etc/webnoobs/mail/forwards` (+ `forward-domains`); an address that is also a mailbox keeps a copy, and `"from":"*"` is the catch-all |
@@ -52,11 +52,41 @@ for the certificate). Logs go to the journal: `journalctl -u webnoobs-agent`.
 
 ## Mail server wiring (once)
 
-```
-# /etc/dovecot/conf.d/auth-webnoobs.conf.ext
-passdb { driver = passwd-file  args = username_format=%u /etc/webnoobs/mail/passwd }
-userdb { driver = static  args = uid=vmail gid=vmail home=/var/vmail/%d/%n }
+Dovecot 2.4 (Debian 13). Comment out `!include auth-system.conf.ext` in
+`conf.d/10-auth.conf` and create a system user `vmail` with the home `/var/vmail`:
 
+```
+# /etc/dovecot/conf.d/99-webnoobs.conf
+passdb passwd-file {
+  auth_username_format = %{user}
+  passwd_file_path = /etc/webnoobs/mail/passwd
+}
+userdb passwd-file {
+  auth_username_format = %{user}
+  passwd_file_path = /etc/webnoobs/mail/passwd
+  fields {
+    uid:default = vmail
+    gid:default = vmail
+    home:default = /var/vmail/%{user | domain}/%{user | username}
+  }
+}
+mail_driver = maildir
+mail_home = /var/vmail/%{user | domain}/%{user | username}
+mail_path = ~/Maildir
+mail_inbox_path =
+mail_plugins {
+  quota = yes
+}
+quota "User quota" {
+}
+```
+
+On Dovecot 2.3 the same in the old syntax: `passdb` and `userdb` with
+`driver = passwd-file` and `args = username_format=%u /etc/webnoobs/mail/passwd`,
+`default_fields = uid=vmail gid=vmail home=/var/vmail/%d/%n` on the userdb, and the
+quota plugin (`mail_plugins = $mail_plugins quota`, `plugin { quota = maildir:User quota }`).
+
+```
 # /etc/postfix/main.cf
 virtual_mailbox_domains = hash:/etc/webnoobs/mail/domains hash:/etc/webnoobs/mail/forward-domains
 virtual_alias_maps      = hash:/etc/webnoobs/mail/forwards
@@ -134,15 +164,16 @@ domain=$(jq -r .domain) && curl -fsS -d "host=$domain" https://monitoring.intern
 `go test` runs the agent against stand-ins. `e2e.sh` runs it against the real
 nginx, PHP-FPM, MariaDB, Postfix and cron in a throwaway Debian 13 container
 and checks the result from the outside (a page served by PHP as the site's own
-account, a database login, ACLs, backup and restore, SFTP account state, …):
+account, a database login, ACLs, backup and restore, an SFTP login, a mailbox login, …):
 
 ```sh
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o /tmp/webnoobs-agent .
 docker run --rm -v "$PWD:/src:ro" -v /tmp/webnoobs-agent:/agent:ro debian:13 sh /src/e2e.sh
 ```
 
-Not covered there: certificates (needs a public name), Dovecot and OpenDKIM
-actually reading the files, and an SFTP login through sshd.
+sshd and Dovecot are configured there from the blocks in this README, so those
+are checked too. Not covered: real certificates (they need a public name; a
+self-signed stand-in is used), OpenDKIM, and mail actually being delivered.
 
 ## Not covered (compared with Plesk)
 
