@@ -29,7 +29,7 @@ from the repository root.
 | `mail/*.json` | `set` / `delete`. Maintains `/etc/webnoobs/mail/passwd` (Dovecot passwd-file, SHA512-CRYPT) and `mailboxes` + `domains` (Postfix maps, `postmap`ped) |
 | `cron/<domain>.json` | The site's scheduled tasks, installed as `/etc/cron.d/wn-<hash>`. Every task runs as the site's own account in its web root. Schedules are five plain cron fields; a list with anything else is not installed at all |
 | (nothing, once a day after 03:00) | Backup: one `tar.gz` per site and one `mysqldump` of all databases plus one per database in `/var/lib/webnoobs-agent/backups/`, the newest 7 kept (`-backup-keep`). Mailboxes are not included |
-| `forwards/<domain>.json` | The domain's mail forwards. Becomes the Postfix alias table `/etc/webnoobs/mail/forwards` (+ `forward-domains`); an address that is also a mailbox keeps a copy |
+| `forwards/<domain>.json` | The domain's mail forwards. Becomes the Postfix alias table `/etc/webnoobs/mail/forwards` (+ `forward-domains`); an address that is also a mailbox keeps a copy, and `"from":"*"` is the catch-all |
 | (every mail domain) | A DKIM key in `/etc/webnoobs/mail/dkim/`, the tables `dkim.keytable` and `dkim.signingtable` for OpenDKIM, and the DNS record for the panel's Mail tab |
 | `sftp/*.json` | `set` gives the site's account a password (sealed by the panel) and adds it to the group `webnoobs-sftp`; `disable` locks it again. The account never gets a shell |
 | `restore/*.json` | Puts a site's files back from the nightly backup of the requested day. The current files are set aside and come back if unpacking fails. With `"database"` instead of `"domain"`: loads that database's dump of the day back into it (its tables are replaced, tables created since stay). Mail is not touched |

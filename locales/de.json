@@ -252,7 +252,7 @@
   "PHP": "PHP",
   "PHP version": "PHP-Version",
   "Panel": "Panel",
-  "Pass mail for an address on to another one. If the address is also a mailbox, the mailbox keeps a copy.": "Leite E-Mails einer Adresse an eine andere weiter. Ist die Adresse auch ein Postfach, behält das Postfach eine Kopie.",
+  "Pass mail for an address on to another one. If the address is also a mailbox, the mailbox keeps a copy. Use <code>*</code> as the address to catch everything that has no mailbox or forward of its own.": "Leite E-Mails einer Adresse an eine andere weiter. Ist die Adresse auch ein Postfach, behält das Postfach eine Kopie. Nimm <code>*</code> als Adresse, um alles aufzufangen, was kein eigenes Postfach und keine eigene Weiterleitung hat.",
   "Password": "Passwort",
   "Password reset": "Passwort zurückgesetzt",
   "Password updated. Every other device was signed out.": "Passwort geändert. Alle anderen Geräte wurden abgemeldet.",

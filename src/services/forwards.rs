@@ -45,7 +45,11 @@ fn publish(cx: Cx, domain: &Domain) -> Res<()> {
 
 pub fn create(cx: Cx, actor: &Actor, domain_id: i64, input: &Input) -> Res<(Domain, Forward)> {
     let domain = writable_domain_for(cx, &actor.user, domain_id)?;
-    let local = v::mail_local_part(&v::s(input.get("local_part")))?;
+    // "*" is the catch-all: every address of the domain without a mailbox or forward of its own.
+    let local = match v::s(input.get("local_part")).trim() {
+        "*" => "*".to_string(),
+        other => v::mail_local_part(other)?,
+    };
     let to = v::email(&v::s(input.get("destination")))?.to_lowercase();
     // The agent accepts only this alphabet, so anything else is refused here where the customer sees why.
     let to_local = to.split('@').next().unwrap_or_default();

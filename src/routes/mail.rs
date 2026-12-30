@@ -131,7 +131,7 @@ pub fn register(r: &mut Routes) {
 
       <section class="card">
         <div class="card-head"><h2>Forwards</h2></div>
-        <p class="muted">Pass mail for an address on to another one. If the address is also a mailbox, the mailbox keeps a copy.</p>
+        <p class="muted">Pass mail for an address on to another one. If the address is also a mailbox, the mailbox keeps a copy. Use <code>*</code> as the address to catch everything that has no mailbox or forward of its own.</p>
         {}
         {}
       </section>

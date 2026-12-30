@@ -23,6 +23,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -913,8 +914,10 @@ func (a *Agent) syncCron() {
 var forwardToRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._+-]{0,63}@([a-z0-9.-]{4,253})$`)
 
 // forwardLines turns one domain's list into Postfix virtual alias lines. An
-// address that is also a mailbox keeps receiving its own mail.
-func forwardLines(domain string, raw []byte, isMailbox func(string) bool) (string, error) {
+// address that is also a mailbox keeps receiving its own mail. The address "*"
+// is the catch-all: everything that has no mailbox or forward of its own.
+func forwardLines(domain string, raw []byte, boxes []string) (string, error) {
+	isMailbox := func(addr string) bool { return slices.Contains(boxes, addr) }
 	var list struct {
 		Forwards []struct{ From, To string }
 	}
@@ -927,7 +930,7 @@ func forwardLines(domain string, raw []byte, isMailbox func(string) bool) (strin
 	to := map[string][]string{}
 	for _, f := range list.Forwards {
 		m := forwardToRe.FindStringSubmatch(f.To)
-		if !localRe.MatchString(f.From) || m == nil || !validHostname(m[1]) {
+		if (f.From != "*" && !localRe.MatchString(f.From)) || m == nil || !validHostname(m[1]) {
 			return "", fmt.Errorf("bad forward %q -> %q", f.From, f.To)
 		}
 		to[f.From] = append(to[f.From], f.To)
@@ -938,7 +941,19 @@ func forwardLines(domain string, raw []byte, isMailbox func(string) bool) (strin
 	}
 	sort.Strings(locals)
 	out := ""
+	if catchAll := to["*"]; catchAll != nil {
+		// Postfix asks the catch-all for every address without a line of its own, mailboxes included.
+		for _, box := range boxes {
+			if local, d, _ := strings.Cut(box, "@"); d == domain && to[local] == nil {
+				out += box + " " + box + "\n"
+			}
+		}
+	}
 	for _, local := range locals {
+		if local == "*" {
+			out += "@" + domain + " " + strings.Join(to[local], ", ") + "\n"
+			continue
+		}
 		addr := local + "@" + domain
 		if isMailbox(addr) {
 			to[local] = append([]string{addr}, to[local]...)
@@ -951,8 +966,13 @@ func forwardLines(domain string, raw []byte, isMailbox func(string) bool) (strin
 // syncForwards rebuilds the alias table from generated/forwards/<domain>.json.
 // A list that is missing, invalid or for a site that does not exist forwards nothing.
 func (a *Agent) syncForwards() {
-	boxes, _ := os.ReadFile(filepath.Join(a.MailDir, "mailboxes"))
-	isMailbox := func(addr string) bool { return strings.Contains("\n"+string(boxes), "\n"+addr+" ") }
+	raw, _ := os.ReadFile(filepath.Join(a.MailDir, "mailboxes"))
+	var boxes []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if addr, _, ok := strings.Cut(line, " "); ok {
+			boxes = append(boxes, addr)
+		}
+	}
 	aliases, domains := "", ""
 	files, _ := filepath.Glob(filepath.Join(a.Generated, "forwards", "*.json"))
 	sort.Strings(files)
@@ -965,7 +985,7 @@ func (a *Agent) syncForwards() {
 		if err != nil {
 			continue
 		}
-		lines, err := forwardLines(name, raw, isMailbox)
+		lines, err := forwardLines(name, raw, boxes)
 		if err != nil {
 			if !a.failedOnce(f, raw) {
 				log.Printf("forwards: %s: %v", name, err)

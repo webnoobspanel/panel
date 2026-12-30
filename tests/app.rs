@@ -640,6 +640,12 @@ fn mail_forwards_are_published_as_one_list_per_domain() {
     assert_eq!(list[0].1.trim(), r#"{"forwards":[{"from":"info","to":"alice@example.org"},{"from":"info","to":"bob+shop@example.org"}]}"#);
     assert!(alice.get(&format!("/domains/{id}/mail")).text.contains("info@alice-shop.com → alice@example.org"));
 
+    // A catch-all is the address "*".
+    alice.post(&url, &[("local_part", "*"), ("destination", "all@example.org")]);
+    assert!(site.generated("forwards")[0].1.contains(r#"{"from":"*","to":"all@example.org"}"#));
+    assert!(alice.get(&format!("/domains/{id}/mail")).text.contains("*@alice-shop.com → all@example.org"));
+    alice.post(&format!("{url}/3/delete"), &[]);
+
     // Refused: a loop, a duplicate, and anything that is not one plain address.
     for to in ["info@alice-shop.com", "alice@example.org", "a@example.org, b@example.org", "a b@example.org", "|sh@example.org", "nope"] {
         alice.post(&url, &[("local_part", "info"), ("destination", to)]);

@@ -677,6 +677,15 @@ func TestForwards(t *testing.T) {
 		t.Error("postmap ran again although nothing changed")
 	}
 
+	// A catch-all must not swallow the mail of a mailbox that has no forward of its own.
+	put(t, filepath.Join(a.MailDir, "mailboxes"), []byte("info@example.com example.com/info/\nshop@example.com example.com/shop/\nx@other.com other.com/x/\n"))
+	put(t, list, []byte(`{"forwards":[{"from":"*","to":"all@other.org"},{"from":"info","to":"b@other.org"}]}`))
+	a.syncForwards()
+	got, _ = os.ReadFile(table)
+	if want := "shop@example.com shop@example.com\n@example.com all@other.org\ninfo@example.com info@example.com, b@other.org\n"; string(got) != want {
+		t.Fatalf("catch-all table:\n%s\nwant:\n%s", got, want)
+	}
+
 	// Anything that could add a line or another recipient list empties the domain's forwards.
 	for _, bad := range []string{
 		`{"forwards":[{"from":"x","to":"a@other.org\nroot@example.com b@evil.org"}]}`,

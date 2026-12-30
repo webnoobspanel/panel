@@ -89,7 +89,7 @@ Email the customer the temporary password (they must change it at first sign-in)
 | GET, PATCH, DELETE | `/domains/:id` | PATCH: `php_version`, `ssl_enabled`, `force_https`. `disk_bytes` (measured hourly by the agent, `null` until then), `agent_state` in the answer: `applied`, `failed` or `pending` |
 | POST | `/domains/:id/suspend`, `/unsuspend` | admin |
 | GET, POST | `/domains/:id/mailboxes` | POST: `local_part`, `password`, `quota_mb?` |
-| GET, POST | `/domains/:id/forwards` | POST: `local_part`, `destination` |
+| GET, POST | `/domains/:id/forwards` | POST: `local_part` (`*` = catch-all), `destination` |
 | DELETE | `/domains/:id/forwards/:forwardId` | |
 | GET, PATCH, DELETE | `/domains/:id/mailboxes/:boxId` | PATCH: `password`, `quota_mb` |
 | GET, DELETE | `/domains/:id/files?path=` | list folder / delete (recursive) |
