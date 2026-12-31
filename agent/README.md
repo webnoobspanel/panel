@@ -58,6 +58,9 @@ A job that fails is renamed to `*.json.failed` and logged, with the reason in `*
 is logged once and retried hourly (for example when DNS did not resolve yet
 for the certificate). Logs go to the journal: `journalctl -u webnoobs-agent`.
 
+The folders under `generated/` must be real folders. While one of them is a link, the agent applies
+nothing and says so in its log: it works there as root, and a link would send it somewhere else.
+
 ## Mail server wiring (once)
 
 Dovecot 2.4 (Debian 13). Comment out `!include auth-system.conf.ext` in
