@@ -1189,8 +1189,17 @@ func (a *Agent) setAutoreply(local, domain, subject, text string) error {
 	if err := writeAtomic(script, []byte(body), 0o600); err != nil {
 		return err
 	}
+	// sievec comes with Dovecot's Sieve plugin. Without the plugin the mail would be
+	// delivered and never answered, so the job fails where the admin sees it.
+	check := script + ".check"
+	_, err := run("", "sievec", script, check)
+	os.Remove(check)
+	if err != nil {
+		os.Remove(script)
+		return fmt.Errorf("Dovecot's Sieve plugin (package dovecot-sieve) is missing or refused the reply: %v", err)
+	}
 	// The folders may be new (no mail yet); all of it belongs to the account Dovecot delivers as.
-	_, err := run("", "chown", "--reference="+a.VmailDir, filepath.Join(a.VmailDir, domain), dir, script)
+	_, err = run("", "chown", "--reference="+a.VmailDir, filepath.Join(a.VmailDir, domain), dir, script)
 	return err
 }
 

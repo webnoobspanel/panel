@@ -1416,7 +1416,8 @@ func TestBackupNow(t *testing.T) {
 }
 
 func TestAutoreply(t *testing.T) {
-	a, calls := setup(t, nil)
+	fail := map[string]error{}
+	a, calls := setup(t, fail)
 	a.bad = map[string]string{}
 	a.VmailDir = t.TempDir()
 	put(t, filepath.Join(a.MailDir, "passwd"), []byte("bob@example.com:{x}:::::: userdb_quota_rule=*:storage=50M\n"))
@@ -1451,6 +1452,13 @@ func TestAutoreply(t *testing.T) {
 			t.Errorf("accepted %v", bad)
 		}
 	}
+	// Without Dovecot's Sieve plugin nothing would answer: the job fails and leaves no script.
+	fail["sievec"] = errors.New("executable file not found")
+	if f := job(map[string]any{"action": "autoreply", "address": "bob@example.com", "subject": "s", "text": "t"}); !exists(f+".failed") || exists(script) {
+		t.Error("a reply without the Sieve plugin was reported as set")
+	}
+	delete(fail, "sievec")
+	job(map[string]any{"action": "autoreply", "address": "bob@example.com", "subject": "s", "text": "t"})
 	// Off again; and deleting the mailbox takes a reply with it.
 	put(t, filepath.Join(filepath.Dir(script), ".dovecot.svbin"), []byte("compiled"))
 	job(map[string]any{"action": "autoreply", "address": "bob@example.com", "subject": "", "text": ""})
