@@ -1111,7 +1111,12 @@ func (a *Agent) jobs(kind string, handle func(raw []byte) error) {
 			if len(reason) > 500 {
 				reason = reason[:500]
 			}
-			os.WriteFile(f+".failed.reason", []byte(strings.ToValidUTF8(reason, "?")), 0o644)
+			// The folder is the panel's: O_EXCL never writes through a link somebody put there.
+			os.Remove(f + ".failed.reason")
+			if out, err := os.OpenFile(f+".failed.reason", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644); err == nil {
+				out.WriteString(strings.ToValidUTF8(reason, "?"))
+				out.Close()
+			}
 			continue
 		}
 		os.Remove(f)

@@ -378,19 +378,19 @@ func TestPlugins(t *testing.T) {
 	a, calls := setup(t, nil)
 	os.MkdirAll(a.Plugins, 0o755)
 	os.WriteFile(filepath.Join(a.Plugins, "dns"), []byte("#!/bin/sh\n"), 0o755)
-	os.WriteFile(filepath.Join(a.Plugins, "cron"), []byte("#!/bin/sh\n"), 0o777)
-	os.Chmod(filepath.Join(a.Plugins, "cron"), 0o777)
+	os.WriteFile(filepath.Join(a.Plugins, "billing"), []byte("#!/bin/sh\n"), 0o777)
+	os.Chmod(filepath.Join(a.Plugins, "billing"), 0o777)
 	dns := filepath.Join(a.Generated, "dns", "1.json")
-	cron := filepath.Join(a.Generated, "cron", "1.json")
+	billing := filepath.Join(a.Generated, "billing", "1.json")
 	orphan := filepath.Join(a.Generated, "nobody", "1.json")
-	for _, f := range []string{dns, cron, orphan} {
+	for _, f := range []string{dns, billing, orphan} {
 		put(t, f, []byte(`{"password":"`+sealed+`"}`))
 	}
 	a.Pass()
 	if exists(dns) || !ran(calls, "dns") {
 		t.Fatalf("dns plugin did not run: %v", *calls)
 	}
-	if !exists(cron+".failed") || ran(calls, "cron") {
+	if !exists(billing+".failed") || ran(calls, "billing") {
 		t.Fatal("world-writable plugin ran")
 	}
 	if !exists(orphan) {
@@ -1495,6 +1495,19 @@ func TestBackupCopy(t *testing.T) {
 	// A failed job says why, for the panel's dashboard.
 	if why, _ := os.ReadFile(filepath.Join(a.Generated, "backup", "1.json.failed.reason")); string(why) != "bad copy request" {
 		t.Errorf("reason: %q", why)
+	}
+	// The reason is never written through a link planted in the panel's folder.
+	victim := filepath.Join(t.TempDir(), "victim")
+	put(t, victim, []byte("untouched"))
+	planted := filepath.Join(a.Generated, "backup", "1.json.failed.reason")
+	os.Remove(planted)
+	if err := os.Symlink(victim, planted); err != nil {
+		t.Logf("link test skipped: %v", err) // needs a privilege on Windows
+	} else {
+		job(`{"domain":"example.com","day":"2026-01-05"}`)
+		if got, _ := os.ReadFile(victim); string(got) != "untouched" {
+			t.Fatalf("wrote through a planted link: %q", got)
+		}
 	}
 	// A database's dump goes the same way, into the site it belongs to.
 	dump := filepath.Join(a.BackupDir, "databases", "alice_shop", "2026-01-04.sql.gz")
