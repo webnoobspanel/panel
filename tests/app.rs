@@ -1245,6 +1245,13 @@ fn a_mailbox_can_answer_by_itself_while_its_owner_is_away() {
     assert_eq!(site.count("SELECT quota_mb FROM mailboxes"), 1024);
     alice.post(&quota, &[("quota_mb", "2048")]);
     assert_eq!(site.count("SELECT quota_mb FROM mailboxes"), 2048);
+    // What the agent measured shows next to the quota, with a warning from 90 % on.
+    fs::create_dir_all(site.dir.join("status")).unwrap();
+    fs::write(site.dir.join("status/usage.json"), r#"{"at":1,"kb":{},"mail_kb":{"hello@alice-shop.com":1048576}}"#).unwrap();
+    let page = alice.get(&format!("/domains/{id}/mail")).text;
+    assert!(page.contains("1.0 GB") && !page.contains("almost full"), "{page}");
+    fs::write(site.dir.join("status/usage.json"), r#"{"at":1,"kb":{},"mail_kb":{"hello@alice-shop.com":1900000}}"#).unwrap();
+    assert!(alice.get(&format!("/domains/{id}/mail")).text.contains("almost full"));
     assert!(site.generated("mail").iter().any(|j| j.1.contains(r#""action":"set""#) && j.1.contains(r#""quota_mb":2048"#) && j.1.contains(r#""password":null"#)));
     assert!(site.generated("mail").iter().any(|j| j.1.contains(r#""action":"autoreply""#) && j.1.contains(r#""text":"""#)));
 }

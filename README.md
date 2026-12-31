@@ -165,6 +165,7 @@ The schema is versioned (`PRAGMA user_version`). On start, the panel applies any
 - **One request at a time** touches the database (a single SQLite connection). Fine for a panel; not built for hundreds of concurrent users.
 - **File manager runs as the panel user.** On a shared box, file operations should drop to each site's own system user (via the agent) so a customer with SSH can't race a directory swap between the path check and the write.
 - **The web space limit is not a disk quota.** When a customer's sites reach it, the panel refuses uploads, new files, new sites and app installs. PHP scripts and SFTP can still write. The measurement is the agent's hourly one. Use file system quotas if you need a hard limit.
+- **Names the server does not host get no answer over HTTPS.** The agent installs a catch-all for that on its first run (see [`agent/README.md`](agent/README.md)), so a site without HTTPS never shows another customer's pages. Reach the panel by its name, not by the bare IP address.
 - **Rate limits live in memory**, so they reset on restart and aren't shared between processes. Run one instance, or move them to SQLite or Redis.
 - **No QR code for 2FA.** The key is shown as text plus an `otpauth://` link. A QR encoder would be the first dependency.
 

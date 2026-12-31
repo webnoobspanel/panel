@@ -23,6 +23,7 @@ pub fn register(r: &mut Routes) {
                 .iter()
                 .map(|b| {
                     let address = format!("{}@{}", b.local_part, domain.name);
+                    let used = mailboxes::used_bytes(rq.cx, &address);
                     let actions = (!locked).then(|| {
                         html!(
                             r#"
@@ -72,14 +73,16 @@ pub fn register(r: &mut Routes) {
                     html!(
                         r#"<tr>
               <td class="mono strong">{}</td>
-              <td class="mono">{}</td>
+              <td class="mono">{}{}</td>
               <td class="mono">{} MB</td>
               <td class="mono">{}</td>
               <td class="right">{}
               </td>
             </tr>"#,
                         address,
-                        mailboxes::used_bytes(rq.cx, &address).map(crate::sys::format_bytes).unwrap_or_else(|| "—".into()),
+                        used.map(crate::sys::format_bytes).unwrap_or_else(|| "—".into()),
+                        // Mail bounces once the mailbox is full; say so before it is.
+                        used.is_some_and(|u| u >= b.quota_mb as u64 * 1024 * 1024 / 10 * 9).then(|| html!(r#" <em class="pill red">almost full</em>"#)),
                         b.quota_mb,
                         format_date(b.created_at),
                         actions
