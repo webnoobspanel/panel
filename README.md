@@ -1,5 +1,7 @@
 # >_ webnoobs panel
 
+[![CI](https://github.com/webnoobspanel/panel/actions/workflows/ci.yml/badge.svg)](https://github.com/webnoobspanel/panel/actions/workflows/ci.yml)
+
 A self-hosted hosting control panel for domains, mail, databases and files, styled after [webnoobs.com](https://webnoobs.com).
 
 **Panel Licensing Eliminated. Server Kept.**
@@ -12,6 +14,7 @@ A self-hosted hosting control panel for domains, mail, databases and files, styl
 - Supported target: **Debian 12+**.
 
 ```sh
+git clone https://github.com/webnoobspanel/panel.git && cd panel       # needs git 2.42+: the repository uses SHA-256
 cargo build --release                                              # → target/release/webnoobs-panel
 target/release/webnoobs-panel create-admin admin you@example.com   # prints a one-time password
 target/release/webnoobs-panel                                      # http://127.0.0.1:8443
@@ -185,6 +188,9 @@ migrations/              database schema, one SQL file per version
 public/                  app.css, app.js (progressive enhancement only), self-hosted fonts
 tests/                   unit + end-to-end attack tests
 agent/                   the privileged agent (Go) and its plugin interface
+.github/                 CI (agent tests, panel tests, both together on Debian 13) and the branch rules for main
 ```
+
+Changes go through a pull request; CI runs everything in [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 
 Not affiliated with WebPros. Obviously.
