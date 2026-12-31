@@ -72,6 +72,11 @@ pub fn register(r: &mut Routes) {
             })
             .collect();
         let options: Vec<Html> = entries.iter().map(|e| html!(r#"<option value="{}">{}</option>"#, join(&dir, &e.name), e.name)).collect();
+        let archives: Vec<Html> = entries
+            .iter()
+            .filter(|e| [".zip", ".tar.gz", ".tgz"].iter().any(|ext| e.name.to_ascii_lowercase().ends_with(ext)))
+            .map(|e| html!(r#"<option value="{}">{}</option>"#, join(&dir, &e.name), e.name))
+            .collect();
         let empty = on(entries.is_empty() && dir.is_empty(), r#"<tr><td colspan="4" class="empty">This folder is empty.</td></tr>"#);
 
         let forms = (!locked).then(|| {
@@ -130,15 +135,7 @@ pub fn register(r: &mut Routes) {
         </div>
         <div class="actions"><button class="button secondary" type="submit">Copy</button></div>
       </form>
-      <form method="post" action="{}/extract" class="card form">
-        {}
-        <h2>Unpack an archive</h2>
-        <div class="grid">
-          <label>Archive (.zip, .tar.gz) <select name="path" class="mono">{}</select>
-            <small>Unpacked into this folder within a few seconds. Files that already exist are kept.</small></label>
-        </div>
-        <div class="actions"><button class="button secondary" type="submit">Unpack</button></div>
-      </form>
+      {}
       <form method="post" action="{}/move" class="card form">
         {}
         <h2>Move</h2>
@@ -155,9 +152,20 @@ pub fn register(r: &mut Routes) {
                     base,
                     csrf_field(rq),
                     options.clone(),
-                    base,
-                    csrf_field(rq),
-                    options.clone(),
+                    (!archives.is_empty()).then(|| html!(
+                        r#"<form method="post" action="{}/extract" class="card form">
+        {}
+        <h2>Unpack an archive</h2>
+        <div class="grid">
+          <label>Archive (.zip, .tar.gz) <select name="path" class="mono">{}</select>
+            <small>Unpacked into this folder within a few seconds. Files that already exist are kept.</small></label>
+        </div>
+        <div class="actions"><button class="button secondary" type="submit">Unpack</button></div>
+      </form>"#,
+                        base,
+                        csrf_field(rq),
+                        archives
+                    )),
                     base,
                     csrf_field(rq),
                     options

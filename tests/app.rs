@@ -257,6 +257,9 @@ fn file_manager_traversal_is_refused_normal_edits_work() {
     alice.post(&format!("/domains/{id}/files/delete"), &[("path", "static/css")]);
     // Unpack: only an archive that exists in the site becomes a job for the agent.
     std::fs::write(docroot.join("static/site.ZIP"), b"PK").unwrap();
+    let page = alice.get(&format!("/domains/{id}/files?path=static")).text;
+    assert!(page.contains("Unpack an archive") && !alice.get(&format!("/domains/{id}/files")).text.contains("Unpack an archive"));
+    assert_eq!(page.matches(r#"<option value="static/site.ZIP">"#).count() - page.matches(r#"<option value="static/main.css">"#).count(), 1);
     for path in ["static/site.ZIP", "static/main.css", "static/gone.zip", "../../x.zip", "static"] {
         alice.post(&format!("/domains/{id}/files/extract"), &[("path", path)]);
     }
