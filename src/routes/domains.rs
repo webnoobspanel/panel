@@ -188,11 +188,23 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
           <dt>User</dt><dd class="mono">{}</dd>
         </dl>
         {}
+        {}
       </section>"#,
         if domain.sftp_enabled { html!(r#"<em class="pill lime">on</em>"#) } else { html!(r#"<em class="pill">off</em>"#) },
         domain.name,
         sftp_user,
-        sftp_buttons
+        sftp_buttons,
+        (!locked).then(|| html!(
+            r#"<form method="post" action="{}/sftp/keys" class="form" id="sftp-keys">
+          {}
+          <label>SSH keys <textarea name="keys" rows="3" class="mono" spellcheck="false" autocomplete="off" placeholder="ssh-ed25519 AAAA… name">{}</textarea>
+            <small>Public keys, one per line. They sign in instead of the password while SFTP is on.</small></label>
+          <div class="actions"><button class="button secondary" type="submit">Save keys</button></div>
+        </form>"#,
+            base,
+            csrf_field(rq),
+            domain.sftp_keys
+        ))
     );
 
     let wp_state = match apps::status(rq.cx, &domain) {
@@ -420,6 +432,10 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
               <textarea name="blocked_ips" rows="2" class="mono" spellcheck="false" placeholder="203.0.113.7">{}</textarea>
             </label>
             <p class="hint">One IP address or network (like 203.0.113.0/24) per line. They get “403 Forbidden” on every page of this site.</p>
+            <label>Preferred name
+              <select name="preferred_name">{}</select>
+            </label>
+            <p class="hint">Visitors who use the other of the two names are sent to the preferred one (301). More names of the site are not affected.</p>
             <label>Send visitors to another address
               <input name="redirect_to" value="{}" maxlength="500" class="mono" placeholder="https://example.org" autocapitalize="none" spellcheck="false">
             </label>
@@ -464,6 +480,14 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
         on(domain.error_pages, " checked"),
         on(domain.offline, " checked"),
         domain.blocked_ips.replace(' ', "\n"),
+        html!(
+            r#"<option value="both"{}>Both answer</option><option value="bare"{} translate="no">{}</option><option value="www"{} translate="no">www.{}</option>"#,
+            on(domain.preferred_name == "both", " selected"),
+            on(domain.preferred_name == "bare", " selected"),
+            domain.name,
+            on(domain.preferred_name == "www", " selected"),
+            domain.name
+        ),
         domain.redirect_to,
         on_server,
         docroot(&rq.cx.app.cfg, &domain.name)?.display().to_string(),
@@ -539,7 +563,7 @@ pub fn register(r: &mut Routes) {
         let mut input = Input::new();
         input.insert("php_version".into(), json!(rq.f("php_version")));
         // Left out of the form means unchanged.
-        for key in ["upload_mb", "php_memory_mb", "php_seconds"] {
+        for key in ["upload_mb", "php_memory_mb", "php_seconds", "preferred_name"] {
             if !rq.f(key).is_empty() {
                 input.insert(key.into(), json!(rq.f(key)));
             }
@@ -655,6 +679,12 @@ pub fn register(r: &mut Routes) {
         protect::remove(rq.cx, &rq.actor(), rq.id("id"), rq.id("dirId"))?;
         rq.set_flash("ok", "The folder is open again.")?;
         Ok(Resp::redirect(&format!("/domains/{}#protected", rq.id("id"))))
+    });
+
+    post(r, "/domains/:id/sftp/keys", |rq| {
+        let domain = domains::sftp_keys(rq.cx, &rq.actor(), rq.id("id"), &rq.f("keys"))?;
+        rq.set_flash("ok", "SSH keys saved.")?;
+        Ok(Resp::redirect(&format!("/domains/{}#sftp-keys", domain.id)))
     });
 
     post(r, "/domains/:id/sftp/disable", |rq| {

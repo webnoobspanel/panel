@@ -26,6 +26,12 @@ pub fn server_updates(cfg: &crate::config::Config) -> Option<(u64, bool)> {
     Some((report["updates"].as_u64()?, report["reboot_required"].as_bool().unwrap_or(false)))
 }
 
+/// The agent found sshd accepting keys from a site's own folder (the wiring in its README is missing or old).
+pub fn ssh_keys_open(cfg: &crate::config::Config) -> bool {
+    let raw = std::fs::read_to_string(cfg.status_dir.join("usage.json")).unwrap_or_default();
+    serde_json::from_str::<serde_json::Value>(&raw).is_ok_and(|report| report["ssh_keys_open"] == true)
+}
+
 /// A change the agent could not apply: it set the job aside as <file>.failed and wrote down why.
 pub struct FailedJob {
     pub kind: String,
@@ -61,7 +67,7 @@ impl FailedJob {
     /// Whether the job was for this site or database: the thing itself, one of a site's mailboxes, or an action on it.
     /// The action words are the ones provision.rs puts in front of the name.
     pub fn is_for(&self, domain: &str) -> bool {
-        self.label == domain || self.label.ends_with(&format!("@{domain}")) || ["set", "disable", "delete", "copy", "wordpress", "create", "password", "drop"].iter().any(|action| self.label == format!("{action}-{domain}"))
+        self.label == domain || self.label.ends_with(&format!("@{domain}")) || ["set", "disable", "keys", "delete", "copy", "wordpress", "extract", "create", "password", "drop"].iter().any(|action| self.label == format!("{action}-{domain}"))
     }
 }
 

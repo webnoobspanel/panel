@@ -71,6 +71,14 @@ pub fn register(r: &mut Routes) {
                 )
             })
             .collect();
+        let options: Vec<Html> = entries.iter().map(|e| html!(r#"<option value="{}">{}</option>"#, join(&dir, &e.name), e.name)).collect();
+        // Only files can be copied.
+        let file_options: Vec<Html> = entries.iter().filter(|e| e.kind == "file").map(|e| html!(r#"<option value="{}">{}</option>"#, join(&dir, &e.name), e.name)).collect();
+        let archives: Vec<Html> = entries
+            .iter()
+            .filter(|e| [".zip", ".tar.gz", ".tgz"].iter().any(|ext| e.name.to_ascii_lowercase().ends_with(ext)))
+            .map(|e| html!(r#"<option value="{}">{}</option>"#, join(&dir, &e.name), e.name))
+            .collect();
         let empty = on(entries.is_empty() && dir.is_empty(), r#"<tr><td colspan="4" class="empty">This folder is empty.</td></tr>"#);
 
         let forms = (!locked).then(|| {
@@ -98,7 +106,8 @@ pub fn register(r: &mut Routes) {
           <label>Folder name <input name="name" required maxlength="128" class="mono" placeholder="assets" spellcheck="false"></label>
           <div class="actions"><button class="button secondary" type="submit">Create folder</button></div>
         </form>
-      </div>"#,
+      </div>
+      {}"#,
                 base,
                 csrf_field(rq),
                 dir,
@@ -107,12 +116,75 @@ pub fn register(r: &mut Routes) {
                 dir,
                 base,
                 csrf_field(rq),
-                dir
+                dir,
+                (!entries.is_empty()).then(|| html!(
+                    r#"<div class="split even"><form method="post" action="{}/rename" class="card form">
+        {}
+        <h2>Rename</h2>
+        <div class="grid">
+          <label>File or folder <select name="path" class="mono">{}</select></label>
+          <label>New name <input name="name" required maxlength="128" class="mono" spellcheck="false"></label>
+        </div>
+        <div class="actions"><button class="button secondary" type="submit">Rename</button></div>
+      </form>
+      {}
+      {}
+      <form method="post" action="{}/move" class="card form">
+        {}
+        <h2>Move</h2>
+        <div class="grid">
+          <label>File or folder <select name="path" class="mono">{}</select></label>
+          <label>Into the folder <input name="dir" maxlength="500" class="mono" spellcheck="false" placeholder="assets/images">
+            <small>From the web root; leave empty for the web root itself. The folder must exist.</small></label>
+        </div>
+        <div class="actions"><button class="button secondary" type="submit">Move</button></div>
+      </form></div>"#,
+                    base,
+                    csrf_field(rq),
+                    options.clone(),
+                    (!file_options.is_empty()).then(|| html!(
+                        r#"<form method="post" action="{}/copy" class="card form">
+        {}
+        <h2>Copy a file</h2>
+        <div class="grid">
+          <label>File <select name="path" class="mono">{}</select></label>
+          <label>Name of the copy <input name="name" required maxlength="255" class="mono" spellcheck="false">
+            <small>The copy lands in the same folder.</small></label>
+        </div>
+        <div class="actions"><button class="button secondary" type="submit">Copy</button></div>
+      </form>"#,
+                        base,
+                        csrf_field(rq),
+                        file_options
+                    )),
+                    (!archives.is_empty()).then(|| html!(
+                        r#"<form method="post" action="{}/extract" class="card form">
+        {}
+        <h2>Unpack an archive</h2>
+        <div class="grid">
+          <label>Archive (.zip, .tar.gz) <select name="path" class="mono">{}</select>
+            <small>Unpacked into this folder within a few seconds. Files that already exist are kept.</small></label>
+        </div>
+        <div class="actions"><button class="button secondary" type="submit">Unpack</button></div>
+      </form>"#,
+                        base,
+                        csrf_field(rq),
+                        archives
+                    )),
+                    base,
+                    csrf_field(rq),
+                    options
+                ))
             )
         });
 
+        // An archive the agent gave up on: say so where the customer asked for it.
+        let unpack_failed = crate::services::failed_jobs(&rq.cx.app.cfg).iter().any(|j| j.kind == "extract" && j.is_for(&domain.name)).then(|| {
+            html!(r#"<div class="notice"><div><strong>The server could not unpack an archive.</strong> It may be damaged, too large, or the plan’s web space is used up. Unpack it on your computer and upload the files with SFTP.</div></div>"#)
+        });
         let body = html!(
             r#"
+      {}
       {}
       <section class="card">
         <div class="card-head">{}</div>
@@ -128,6 +200,7 @@ pub fn register(r: &mut Routes) {
 
       {}"#,
             domain_head(&domain, "files", user),
+            unpack_failed,
             breadcrumbs(&domain, &dir),
             up,
             rows,
@@ -200,6 +273,30 @@ pub fn register(r: &mut Routes) {
     post(r, "/domains/:id/files/mkdir", |rq| {
         let (domain, rel) = files::make_dir(rq.cx, &rq.actor(), rq.id("id"), &rq.f("dir"), &rq.f("name"))?;
         rq.set_flash("ok", &format!("Created {rel}/."))?;
+        Ok(Resp::redirect(&list_url(domain.id, parent_of(&rel))))
+    });
+
+    post(r, "/domains/:id/files/rename", |rq| {
+        let (domain, rel) = files::rename(rq.cx, &rq.actor(), rq.id("id"), &rq.f("path"), &rq.f("name"))?;
+        rq.set_flash("ok", &format!("Renamed to {rel}."))?;
+        Ok(Resp::redirect(&list_url(domain.id, parent_of(&rel))))
+    });
+
+    post(r, "/domains/:id/files/copy", |rq| {
+        let (domain, rel) = files::copy(rq.cx, &rq.actor(), rq.id("id"), &rq.f("path"), &rq.f("name"))?;
+        rq.set_flash("ok", &format!("Copied to {rel}."))?;
+        Ok(Resp::redirect(&list_url(domain.id, parent_of(&rel))))
+    });
+
+    post(r, "/domains/:id/files/extract", |rq| {
+        let (domain, rel) = files::extract(rq.cx, &rq.actor(), rq.id("id"), &rq.f("path"))?;
+        rq.set_flash("ok", "The server unpacks the archive within a few seconds.")?;
+        Ok(Resp::redirect(&list_url(domain.id, parent_of(&rel))))
+    });
+
+    post(r, "/domains/:id/files/move", |rq| {
+        let (domain, rel) = files::move_into(rq.cx, &rq.actor(), rq.id("id"), &rq.f("path"), &rq.f("dir"))?;
+        rq.set_flash("ok", &format!("Moved to {rel}."))?;
         Ok(Resp::redirect(&list_url(domain.id, parent_of(&rel))))
     });
 

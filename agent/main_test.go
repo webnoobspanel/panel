@@ -53,6 +53,7 @@ func setup(t *testing.T, fail map[string]error) (*Agent, *[]string) {
 		Generated: filepath.Join(d, "generated"), Vhosts: "/var/www/vhosts", NginxDir: filepath.Join(d, "nginx"),
 		PHPDir: filepath.Join(d, "php"), LEDir: filepath.Join(d, "le"), Archive: filepath.Join(d, "archive"),
 		Plugins: filepath.Join(d, "plugins"), MailDir: filepath.Join(d, "mail"), WebUser: "www-data", PanelUser: "webnoobs", CronDir: filepath.Join(d, "cron.d"), StatusDir: filepath.Join(d, "status"),
+		SFTPKeys: filepath.Join(d, "sftp-keys"),
 	}
 	for _, v := range []string{"8.2", "8.3"} {
 		os.MkdirAll(filepath.Join(a.PHPDir, v, "fpm", "pool.d"), 0o755)
@@ -77,6 +78,9 @@ func setup(t *testing.T, fail map[string]error) (*Agent, *[]string) {
 		if name == "apt-get" {
 			return "Reading package lists...\nInst libssl3 [3.0] (3.1 Debian)\nInst nginx [1.26] (1.27 Debian)\nConf libssl3 (3.1 Debian)\n", nil
 		}
+		if name == "sshd" {
+			return sshdSettings, nil
+		}
 		if name == "du" {
 			return "2048\t" + args[len(args)-1] + "\n", nil
 		}
@@ -85,6 +89,9 @@ func setup(t *testing.T, fail map[string]error) (*Agent, *[]string) {
 		}
 		if name == "openssl" {
 			return "$6$salt$hash-of-" + strings.TrimSpace(stdin) + "\n", nil
+		}
+		if name == "mysql" && strings.HasPrefix(stdin, "SELECT table_schema") {
+			return "alice_shop\t512\nBad-Name\t1\nempty_one\tNULL\n", nil
 		}
 		if name == "mysql" && stdin == "SHOW DATABASES" {
 			return "information_schema\nmysql\nalice_shop\nBad-Name\n", nil
@@ -138,6 +145,11 @@ func TestValidateVhost(t *testing.T) {
 		}
 	}
 	plain := string(golden(t, "plain.conf"))
+	for _, line := range []string{"if ($host = www.example.com) { return 301 $scheme://example.com$request_uri; }", "if ($host = example.com) { return 301 $scheme://www.example.com$request_uri; }"} {
+		if _, _, err := validateVhost("example.com", root, []byte(strings.Replace(plain, "index index.php index.html;", "index index.php index.html;\n    "+line, 1))); err != nil {
+			t.Errorf("preferred name refused: %v", err)
+		}
+	}
 	for _, evil := range []string{
 		strings.Replace(plain, "index index.php index.html;", "include /etc/shadow;", 1),
 		strings.Replace(plain, root, "/", 1),
@@ -150,6 +162,7 @@ func TestValidateVhost(t *testing.T) {
 		strings.Replace(string(golden(t, "redirect.conf")), "https://example.org/shop$request_uri", "https://example.org/shop$request_uri; } location /x { alias /etc/", 1),
 		strings.Replace(string(golden(t, "redirect.conf")), "https://example.org/shop$request_uri", "https://example.org/$document_root$request_uri", 1),
 		strings.Replace(string(golden(t, "redirect.conf")), "https://example.org/shop$request_uri", "https://-/shop$request_uri", 1),
+		strings.Replace(plain, "index index.php index.html;", "if ($host = example.com) { return 301 $scheme://www.evil.example$request_uri; }", 1),
 		plain + "server { listen 80; server_name x.example; location / { proxy_pass http://127.0.0.1:1; } }\n",
 	} {
 		if _, _, err := validateVhost("example.com", root, []byte(evil)); err == nil {
@@ -303,7 +316,7 @@ func TestDatabaseJob(t *testing.T) {
 
 func TestMailJob(t *testing.T) {
 	a, calls := setup(t, nil)
-	a.DovecotGroup = "dovecot"
+	a.DovecotGroup, a.PostfixGroup = "dovecot", "postfix"
 	n := 0
 	job := func(body string) {
 		n++
@@ -320,6 +333,10 @@ func TestMailJob(t *testing.T) {
 	}
 	if m, _ := os.ReadFile(filepath.Join(a.MailDir, "mailboxes")); string(m) != "info@example.com example.com/info/\n" || !ran(calls, "postmap") {
 		t.Fatalf("mailboxes: %s", m)
+	}
+	// The list of addresses is for Postfix, not for every account on the server.
+	if st, _ := os.Stat(filepath.Join(a.MailDir, "mailboxes")); !ran(calls, "chown root:postfix "+filepath.Join(a.MailDir, "mailboxes")) || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o640) {
+		t.Errorf("mailbox list is %v; ran %q", st.Mode().Perm(), *calls)
 	}
 
 	// Quota change without a password keeps the hash.
@@ -398,6 +415,80 @@ func TestPlugins(t *testing.T) {
 	}
 }
 
+// What the stand-in for sshd -T prints.
+var sshdSettings string
+
+func TestStatusFolderIsForThePanelOnly(t *testing.T) {
+	a, calls := setup(t, nil)
+	a.Pass()
+	a.Pass()
+	n := 0
+	for _, c := range *calls {
+		if c == "chown root:webnoobs "+a.StatusDir {
+			n++
+		}
+	}
+	if st, _ := os.Stat(a.StatusDir); n != 1 || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o750) {
+		t.Errorf("handed over %d times, mode %v", n, st.Mode().Perm())
+	}
+	// No such group: the folder is left open rather than closed to the panel too.
+	b, _ := setup(t, map[string]error{"chown root:webnoobs": errors.New("invalid group")})
+	b.Pass()
+	if st, _ := os.Stat(b.StatusDir); runtime.GOOS != "windows" && st.Mode().Perm() == 0o750 {
+		t.Error("closed although the panel's group could not be set")
+	}
+}
+
+func TestExtractJob(t *testing.T) {
+	a, calls := setup(t, nil)
+	put(t, filepath.Join(a.Generated, "nginx", "example.com.conf"), golden(t, "plain.conf"))
+	user, root := siteUser("example.com"), a.docroot("example.com")
+	for body, want := range map[string]string{
+		`{"domain":"example.com","path":"up/site.ZIP"}`:       "runuser -u " + user + " -- timeout 300 unzip -n -q " + root + "/up/site.ZIP -d " + root + "/up",
+		`{"domain":"example.com","path":"site.tar.gz"}`:       "runuser -u " + user + " -- timeout 300 tar -xzf " + root + "/site.tar.gz -C " + root + " --skip-old-files --no-same-owner",
+		`{"domain":"example.com","path":"../other/site.zip"}`: "",
+		`{"domain":"example.com","path":"/etc/site.zip"}`:     "",
+		`{"domain":"example.com","path":"up//site.zip"}`:      "",
+		`{"domain":"example.com","path":"index.php"}`:         "",
+		`{"domain":"ghost.com","path":"site.zip"}`:            "",
+	} {
+		*calls = nil
+		err := a.extractJob([]byte(body))
+		if (want == "") != (err != nil) || (want == "" && len(*calls) != 0) || (want != "" && !ran(calls, want)) {
+			t.Errorf("%s: err %v, ran %q", body, err, *calls)
+		}
+	}
+}
+
+func TestSshdOpen(t *testing.T) {
+	for settings, open := range map[string]bool{
+		"port 22\nauthorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2\n": true,
+		"AuthorizedKeysFile none\n":                                 false,
+		"authorizedkeysfile /etc/webnoobs/sftp-keys/%u\n":           false,
+		"authorizedkeysfile /etc/webnoobs/sftp-keys/%u %h/.ssh/k\n": true,
+		"": false,
+	} {
+		if sshdOpen(settings) != open {
+			t.Errorf("%q: want open=%v", settings, open)
+		}
+	}
+}
+
+func TestPassRefusesLinkedFolders(t *testing.T) {
+	a, calls := setup(t, nil)
+	elsewhere := t.TempDir()
+	put(t, filepath.Join(elsewhere, "example.com.json"), []byte("{}"))
+	os.MkdirAll(a.Generated, 0o755)
+	if err := os.Symlink(elsewhere, filepath.Join(a.Generated, "removed")); err != nil {
+		t.Skip(err) // needs a privilege on Windows
+	}
+	put(t, filepath.Join(a.Generated, "nginx", "example.com.conf"), golden(t, "plain.conf"))
+	a.Pass()
+	if !exists(filepath.Join(elsewhere, "example.com.json")) || len(*calls) != 0 {
+		t.Fatalf("worked although a folder is a link: %v", *calls)
+	}
+}
+
 func TestSiteUser(t *testing.T) {
 	a, calls := setup(t, map[string]error{"id -u": errors.New("no such user")})
 	put(t, filepath.Join(a.Generated, "nginx", "example.com.conf"), golden(t, "plain.conf"))
@@ -465,6 +556,12 @@ func TestCron(t *testing.T) {
 	}
 	if files, _ := os.ReadDir(a.CronDir); len(files) != 1 {
 		t.Errorf("expected exactly one cron file, got %d", len(files))
+	}
+	// Closed to other accounts, also a file from before that was the rule.
+	os.Chmod(tab, 0o644)
+	a.Pass()
+	if st, _ := os.Stat(tab); runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
+		t.Errorf("cron file is %v", st.Mode().Perm())
 	}
 
 	// Anything that could smuggle in a second line or another user takes the whole file down.
@@ -633,6 +730,25 @@ func TestSFTPJob(t *testing.T) {
 	job("2.json", `{"action":"disable","domain":"example.com","password":null}`)
 	if !ran(calls, "passwd -l "+user) {
 		t.Errorf("account not locked; ran %q", *calls)
+	}
+	// Public keys: the whole list is written to root's file for the account; an empty list removes it.
+	key := "ssh-ed25519 " + strings.Repeat("A", 68) + " alice@laptop"
+	keyFile := filepath.Join(a.SFTPKeys, user)
+	job("k1.json", `{"action":"keys","domain":"example.com","keys":["`+key+`"]}`)
+	if got, _ := os.ReadFile(keyFile); string(got) != key+"\n" {
+		t.Errorf("key file: %q", got)
+	}
+	for i, bad := range []string{`command=\"sh\" ` + key, key + "\\nssh-rsa AAAA", "ssh-dss " + strings.Repeat("A", 68), "-----BEGIN OPENSSH PRIVATE KEY-----"} {
+		if f := job("kb"+string(rune('a'+i))+".json", `{"action":"keys","domain":"example.com","keys":["`+bad+`"]}`); !exists(f + ".failed") {
+			t.Errorf("accepted the key %q", bad)
+		}
+	}
+	if got, _ := os.ReadFile(keyFile); string(got) != key+"\n" {
+		t.Errorf("a refused list changed the file: %q", got)
+	}
+	job("k2.json", `{"action":"keys","domain":"example.com","keys":[]}`)
+	if exists(keyFile) {
+		t.Error("the key file stayed after the last key was taken away")
 	}
 	n := len(*calls)
 	for i, bad := range []string{
@@ -821,9 +937,16 @@ func TestUsage(t *testing.T) {
 	os.MkdirAll(filepath.Join(a.VmailDir, "example.com", "bob"), 0o755) // "new" has not received mail yet
 	a.usage(now)
 	raw, _ := os.ReadFile(filepath.Join(a.StatusDir, "usage.json"))
-	if string(raw) != `{"at":1767135600,"kb":{"example.com":2048},"mail_kb":{"bob@example.com":2048},"reboot_required":false,"updates":2}` || !ran(calls, "du -sk -- /var/www/vhosts/example.com") {
+	if string(raw) != `{"at":1767135600,"db_kb":{"alice_shop":512},"kb":{"example.com":2048},"mail_kb":{"bob@example.com":2048},"reboot_required":false,"updates":2}` || !ran(calls, "du -sk -- /var/www/vhosts/example.com") {
 		t.Fatalf("report: %s; ran %q", raw, *calls)
 	}
+	sshdSettings = "authorizedkeysfile .ssh/authorized_keys\n"
+	defer func() { sshdSettings = "" }()
+	a.usage(now.Add(2 * time.Hour))
+	if raw, _ := os.ReadFile(filepath.Join(a.StatusDir, "usage.json")); !strings.Contains(string(raw), `"ssh_keys_open":true`) {
+		t.Errorf("an open sshd is not reported: %s", raw)
+	}
+	now = now.Add(2 * time.Hour)
 	n := len(*calls)
 	a.usage(now.Add(30 * time.Minute))
 	if len(*calls) != n {
@@ -852,6 +975,9 @@ func TestPublishLogs(t *testing.T) {
 	}
 	if st, _ := os.Stat(dir); runtime.GOOS != "windows" && st.Mode().Perm() != 0o750 {
 		t.Errorf("log folder is %v", st.Mode().Perm())
+	}
+	if st, _ := os.Stat(filepath.Join(a.NginxLogs, "wn-example.com.access.log")); runtime.GOOS != "windows" && st.Mode().Perm() != 0o640 {
+		t.Errorf("nginx's own log is %v", st.Mode().Perm())
 	}
 	put(t, filepath.Join(a.NginxLogs, "wn-example.com.error.log"), []byte("[error] boom\n[error] again\n"))
 	a.publishLogs(now.Add(30 * time.Second))

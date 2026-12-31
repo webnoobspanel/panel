@@ -76,6 +76,7 @@ Email the customer the temporary password (they must change it at first sign-in)
 | GET | `/me` | token's user |
 | GET, POST | `/domains/:id/cron` | Scheduled tasks. POST: `schedule` (five cron fields), `command` (one line, no `%`) |
 | DELETE | `/domains/:id/cron/:jobId` | |
+| PUT | `/domains/:id/sftp/keys` | `keys`: public SSH keys, one per line (at most 10; empty removes them). They sign in while SFTP is on; the domain lists them as `sftp_keys` |
 | POST, DELETE | `/domains/:id/sftp` | POST turns SFTP on or replaces the password (`sftp_password`, returned once); DELETE turns it off |
 | GET | `/databases/:id/backups` | Days a nightly dump of the database exists for |
 | POST | `/databases/:id/backups/restore` | `day` (`YYYY-MM-DD`). Replaces the tables in the dump |
@@ -89,16 +90,16 @@ Email the customer the temporary password (they must change it at first sign-in)
 | GET | `/domains/:id/logs` | `access`, `error`: the end of the site's nginx logs |
 | GET | `/domains/:id/backups` | Days a nightly backup of the site's files exists for |
 | POST | `/domains/:id/backups/restore` | `day` (`YYYY-MM-DD`). Files only; databases and mail stay |
-| GET | `/server` | admin. Uptime, load, memory, panel version, and `agent` (`seen_at`, `services`; `null` if it never reported). `updates` (`waiting` packages, `reboot_required`) as the agent last looked, hourly. `failed_jobs`: changes the agent could not apply (`kind`, `job`, `at`, `reason`) |
+| GET | `/server` | admin. Uptime, load, memory, panel version, and `agent` (`seen_at`, `services`; `null` if it never reported). `ssh_keys_open` (`true` while the SSH server would accept a key from a site's own folder: its configuration lacks the block from the agent's README). `updates` (`waiting` packages, `reboot_required`) as the agent last looked, hourly. `failed_jobs`: changes the agent could not apply (`kind`, `job`, `at`, `reason`) |
 | DELETE | `/server/failed-jobs` | admin. Clears that list; nothing is retried |
 | POST | `/server/services/restart` | admin. `service`: a name from `GET /server` (`agent.services`). nginx is only restarted when its configuration is sound |
 | GET, POST | `/users` | admin. POST: `username`, `email`, `role?`, `max_domains?`, `max_mailboxes?`, `max_databases?`, `disk_mb?`, `password?` |
 | GET, PATCH, DELETE | `/users/:id` | admin. PATCH: `email` and the plan: `max_domains`, `max_mailboxes`, `max_databases`, `disk_mb` (web space of all sites together in MB, 0 = no limit; the panel then refuses uploads, new files and new sites) |
 | POST | `/users/:id/suspend`, `/unsuspend`, `/reset-password`, `/unlock` | admin |
 | GET, POST | `/domains` | `?owner_id=` filter (admin). POST: `name`, `php_version?`, `owner_id?` (admin) |
-| GET, PATCH, DELETE | `/domains/:id` | PATCH: `php_version`, `ssl_enabled`, `force_https`, `upload_mb` (8, 32, 64, 128, 256), `php_memory_mb` (128, 256, 512, 1024), `php_seconds` (longest PHP request: 30, 60, 120, 300), `php_display_errors` (show PHP errors to visitors), `error_pages` (serve the site's own `404.html` and `50x.html` from the web root), `redirect_to` (`https://host[/path]`: every visitor gets a 301 there with the path they asked for, the site's files are not served; `""` turns it off). `disk_bytes` (measured hourly by the agent, `null` until then), `agent_state` in the answer: `applied`, `failed` or `pending`. `blocked_ips`: list of IP addresses or networks (CIDR, up to 50) whose visitors get 403 from the site; `[]` lifts the block. `offline`: `true` takes the site offline (503 for visitors) until set to `false`; the owner can do this, unlike suspending |
+| GET, PATCH, DELETE | `/domains/:id` | PATCH: `php_version`, `ssl_enabled`, `force_https`, `upload_mb` (8, 32, 64, 128, 256), `php_memory_mb` (128, 256, 512, 1024), `php_seconds` (longest PHP request: 30, 60, 120, 300), `php_display_errors` (show PHP errors to visitors), `error_pages` (serve the site's own `404.html` and `50x.html` from the web root), `redirect_to` (`https://host[/path]`: every visitor gets a 301 there with the path they asked for, the site's files are not served; `""` turns it off). `disk_bytes` (measured hourly by the agent, `null` until then), `agent_state` in the answer: `applied`, `failed` or `pending`. `preferred_name` (`both`, `bare` or `www`: visitors on the other of the site's two names are redirected), `blocked_ips`: list of IP addresses or networks (CIDR, up to 50) whose visitors get 403 from the site; `[]` lifts the block. `offline`: `true` takes the site offline (503 for visitors) until set to `false`; the owner can do this, unlike suspending |
 | POST | `/domains/:id/suspend`, `/unsuspend` | admin |
-| GET, POST | `/domains/:id/mailboxes` | POST: `local_part`, `password`, `quota_mb?` |
+| GET, POST | `/domains/:id/mailboxes` | GET: each with `used_bytes` (the server's hourly figure, `null` until measured). POST: `local_part`, `password`, `quota_mb?` |
 | GET, POST | `/domains/:id/forwards` | POST: `local_part` (`*` = catch-all), `destination` |
 | DELETE | `/domains/:id/forwards/:forwardId` | |
 | POST | `/domains/:id/wordpress` | Installs WordPress into an empty site. Body: `title`, `admin_user`, `admin_email`. Creates the database; `admin_password` is returned once. Poll `app.state` on the domain: `installed` or `failed` |
@@ -110,7 +111,11 @@ Email the customer the temporary password (they must change it at first sign-in)
 | GET, DELETE | `/domains/:id/files?path=` | list folder / delete (recursive) |
 | GET, PUT | `/domains/:id/files/content` | GET `?path=`. PUT: `path`, `contents`, `create?` |
 | POST | `/domains/:id/files/directories` | `path` |
-| GET, POST | `/databases` | POST: `name`, `domain_id?`, `owner_id?` (admin). Password returned once |
+| POST | `/domains/:id/files/move` | `path`, `dir` (an existing folder of the site, empty for the web root). The name stays. `409` if the name is taken there |
+| POST | `/domains/:id/files/copy` | `path` (a file), `name` (the copy's name, in the same folder). `409` if the name is taken |
+| POST | `/domains/:id/files/extract` | `path` (a `.zip`, `.tar.gz` or `.tgz` in the site). The server unpacks it into its folder within seconds; files that exist are kept |
+| POST | `/domains/:id/files/rename` | `path`, `name` (the new name, in the same folder). `409` if the name is taken |
+| GET, POST | `/databases` | GET: each with `size_bytes` (the server's hourly figure, `null` until measured). POST: `name`, `domain_id?`, `owner_id?` (admin). Password returned once |
 | GET, DELETE | `/databases/:id` | |
 | POST | `/databases/:id/reset-password` | new password returned once |
 | GET | `/activity?limit=&before=` | audit log; `source` is `web`, `api` or `cli` |

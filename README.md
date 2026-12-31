@@ -25,21 +25,21 @@ cargo test                                                         # unit, end-t
 
 | Area | What you can do |
 |---|---|
-| Domains | Add/remove, aliases (more names for one site), PHP version (8.1–8.4), upload size, PHP memory limit, longest PHP request and error display per site, own error pages, HTTPS + force-redirect, redirect the whole site to another address, turn away visitors by IP address or network, take a site offline for a while (owner), suspend (admin), per-customer domain limits. DNS is not managed here (see below) |
+| Domains | Add/remove, aliases (more names for one site), PHP version (8.1–8.4), upload size, PHP memory limit, longest PHP request and error display per site, own error pages, HTTPS + force-redirect, redirect the whole site to another address, a preferred name (with or without www), turn away visitors by IP address or network, take a site offline for a while (owner), suspend (admin), per-customer domain limits. DNS is not managed here (see below) |
 | Mail | Mailboxes with quotas and the space each one uses, password reset, automatic reply (out of office), forwards, DKIM key per domain with the DNS records to add |
 | WordPress | One click installs the current WordPress into an empty site, with its database and admin account |
 | Certificates | Let's Encrypt by itself for every HTTPS site, or a certificate of your own per site (checked before it is installed; the panel shows its expiry and the names of the site it does not cover) |
-| SFTP | Per-site SFTP login, password shown once, off by default |
+| SFTP | Per-site SFTP login, password shown once, off by default; public SSH keys to sign in without the password |
 | Protected folders | A login in front of a folder or the whole site (HTTP basic auth) |
 | Backups | Nightly copy of each site's files and all databases, and a backup of a site or a database on request; restore a site's files or a single database from the panel; copy a backup or a database dump into the site folder to download it over SFTP |
 | Logs and statistics | The latest lines of each site's access and error log; visitors, requests and data sent per day for 30 days |
 | Scheduled tasks | Cron jobs per domain, run as the site's own system user |
 | Languages | English and German; follows the browser language, switchable in the footer |
-| Databases | MySQL DB + user per database, username-prefixed. The generated password is shown once |
-| Files | Browse, upload and download (up to 32 MB), create, edit text files and folders, delete. Confined to the domain's `httpdocs` |
+| Databases | MySQL DB + user per database, username-prefixed, with the size of each. The generated password is shown once |
+| Files | Browse, upload and download (up to 32 MB), create, edit text files and folders, rename, copy, move, delete, unpack an uploaded archive. Confined to the domain's `httpdocs` |
 | Users | Create admins/customers with one-time passwords, reset, unlock, suspend (signs out + takes sites offline), delete |
 | Plans | Per customer: how many domains, mailboxes and databases, and how much web space for all sites together. The dashboard shows the customer what is used |
-| Account | Change password, TOTP 2FA with recovery codes, see and revoke active sessions, API tokens |
+| Account | Change password and e-mail address, TOTP 2FA with recovery codes, see and revoke active sessions, API tokens |
 | API | Every action above over JSON, with idempotent creates for billing retries |
 | Server | For admins: state of the services with a restart button, waiting system updates and a pending server restart, and changes the server could not apply, with the reason |
 | Activity | Audit log of every sign-in attempt and change, with IP |
@@ -161,6 +161,10 @@ Not translated: the audit log's action codes (`login.success`), dates (ISO forma
 ## Upgrades
 
 The schema is versioned (`PRAGMA user_version`). On start, the panel applies any pending migrations from `migrations/` in order, each in its own transaction. It refuses to start against a database newer than the code. Released migrations are never edited; changes go in a new one.
+
+**Servers set up before 2026-12-31: update sshd by hand.** The SSH server's configuration in [`agent/README.md`](agent/README.md#sftp-wiring-once) got a second block (`Match User wn-*`) and one more line in the first. Without the second block a customer can sign in over SSH with a key placed in the site's own folder and forward ports. The agent does not change sshd; until the block is there it logs a warning every hour and the dashboard shows one to admins.
+
+**Updating the agent from before 2026-12-31.** Install the package `unzip` (the file manager's "Unpack an archive" needs it). At its next start the agent closes what any account on the server could read before: its status folder (now for the panel's group, `-panel-user`), the lists of mailboxes and forwards (for Postfix's group, `-postfix-group`), each site's scheduled tasks and nginx logs. If the panel or Postfix run under other names on your server, pass them to the agent, or the panel shows no server data; a group that does not exist leaves the files open and the agent's log says so.
 
 ## Known limits (read before production)
 

@@ -94,6 +94,57 @@ pub fn make_dir(cx: Cx, actor: &Actor, domain_id: i64, dir: &str, name: &str) ->
     Ok((domain, rel))
 }
 
+pub fn rename(cx: Cx, actor: &Actor, domain_id: i64, path: &str, name: &str) -> Res<(Domain, String)> {
+    let domain = writable_domain_for(cx, &actor.user, domain_id)?;
+    let rel = clean(path)?;
+    let name = v::file_name(name)?;
+    files::rename(&docroot(&cx.app.cfg, &domain.name)?, &rel, &name)?;
+    let new = join(rel.rsplit_once('/').map_or("", |(dir, _)| dir), &name);
+    audit(cx, actor, "file.rename", Some(&format!("{}/{rel} → {name}", domain.name)))?;
+    Ok((domain, new))
+}
+
+/// A copy of a file under another name in its folder (a backup before an edit, say).
+/// shortcut: files up to the upload limit only, and no folders; copy on disk if more is wanted.
+pub fn copy(cx: Cx, actor: &Actor, domain_id: i64, path: &str, name: &str) -> Res<(Domain, String)> {
+    let domain = writable_domain_for(cx, &actor.user, domain_id)?;
+    let rel = clean(path)?;
+    let new = join(rel.rsplit_once('/').map_or("", |(dir, _)| dir), &v::file_name(name)?);
+    super::plan::check_disk(cx, domain.user_id)?;
+    let root = docroot(&cx.app.cfg, &domain.name)?;
+    files::write_bytes(&root, &new, &files::read_bytes(&root, &rel)?, true)?;
+    audit(cx, actor, "file.copy", Some(&format!("{}/{rel} → {new}", domain.name)))?;
+    Ok((domain, new))
+}
+
+/// Asks the server to unpack an uploaded archive into the folder it lies in.
+/// The agent does it as the site's own account; files that exist are kept.
+pub fn extract(cx: Cx, actor: &Actor, domain_id: i64, path: &str) -> Res<(Domain, String)> {
+    let domain = writable_domain_for(cx, &actor.user, domain_id)?;
+    let rel = clean(path)?;
+    let lower = rel.to_ascii_lowercase();
+    if ![".zip", ".tar.gz", ".tgz"].iter().any(|ext| lower.ends_with(ext)) {
+        return invalid("Only .zip and .tar.gz archives can be unpacked.");
+    }
+    let file = files::resolve_inside(&docroot(&cx.app.cfg, &domain.name)?, &rel)?;
+    if !std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
+        return http(404, "File not found.");
+    }
+    super::plan::check_disk(cx, domain.user_id)?;
+    crate::provision::write_extract_job(cx, &domain.name, &rel)?;
+    audit(cx, actor, "file.extract", Some(&format!("{}/{rel}", domain.name)))?;
+    Ok((domain, rel))
+}
+
+pub fn move_into(cx: Cx, actor: &Actor, domain_id: i64, path: &str, dir: &str) -> Res<(Domain, String)> {
+    let domain = writable_domain_for(cx, &actor.user, domain_id)?;
+    let (rel, dir) = (clean(path)?, clean(dir)?);
+    files::move_into(&docroot(&cx.app.cfg, &domain.name)?, &rel, &dir)?;
+    let new = join(&dir, rel.rsplit('/').next().unwrap_or_default());
+    audit(cx, actor, "file.move", Some(&format!("{}/{rel} → {new}", domain.name)))?;
+    Ok((domain, new))
+}
+
 pub fn remove(cx: Cx, actor: &Actor, domain_id: i64, path: &str) -> Res<(Domain, String)> {
     let domain = writable_domain_for(cx, &actor.user, domain_id)?;
     let rel = clean(path)?;

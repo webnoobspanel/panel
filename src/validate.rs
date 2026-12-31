@@ -28,6 +28,30 @@ pub fn filled(input: &Input, key: &str) -> bool {
     !matches!(input.get(key), None | Some(Value::Null)) && s(input.get(key)) != ""
 }
 
+/// Public SSH keys, one per line: a type, the key and at most a short comment. Nothing may stand in front
+/// of the type, so no options (command=, permitopen=) get through. The agent checks the same again.
+pub fn ssh_keys(text: &str) -> Res<Vec<String>> {
+    let mut keys = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let parts: Vec<&str> = line.split(' ').collect();
+        let b64 = parts.get(1).copied().unwrap_or_default().trim_end_matches('=');
+        let ok = matches!(parts.len(), 2 | 3)
+            && ["ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521"].contains(&parts[0])
+            && (60..=1000).contains(&b64.len())
+            && parts[1].len() - b64.len() <= 2
+            && b64.chars().all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '/')
+            && parts.get(2).is_none_or(|c| (1..=64).contains(&c.len()) && c.chars().all(|c| c.is_ascii_alphanumeric() || "@._+-".contains(c)));
+        if !ok {
+            return invalid("Each line must be one public SSH key, such as: ssh-ed25519 AAAA… name. Never paste a private key.");
+        }
+        keys.push(line.to_string());
+    }
+    if keys.len() > 10 {
+        return invalid("A site can have at most 10 SSH keys.");
+    }
+    Ok(keys)
+}
+
 const COMMON_PASSWORDS: [&str; 20] = [
     "password", "password1", "password123", "123456789012", "qwertyuiop", "letmein", "welcome",
     "administrator", "changeme", "iloveyou", "trustno1", "passw0rd", "qwerty123456", "webnoobs",

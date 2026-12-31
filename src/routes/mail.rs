@@ -137,7 +137,7 @@ pub fn register(r: &mut Routes) {
                 r#"<form method="post" action="/domains/{}/forwards" class="form">
           {}
           <div class="grid-fields">
-            <label>Address
+            <label class="span-2">Address
               <span class="affix"><input name="local_part" required maxlength="64" class="mono" placeholder="info" autocapitalize="none" spellcheck="false"><span class="mono">@{}</span></span>
             </label>
             <label class="span-2">Forward to

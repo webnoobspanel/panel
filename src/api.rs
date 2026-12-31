@@ -101,6 +101,7 @@ pub fn routes() -> Router<ApiRoute> {
             "agent": crate::services::agent_health(&c.cx.app.cfg).map(|(at, services)| json!({ "seen_at": sys::iso(at), "services": services.into_iter().collect::<std::collections::BTreeMap<_, _>>() })),
             "failed_jobs": crate::services::failed_jobs(&c.cx.app.cfg).iter().map(|j| json!({ "kind": j.kind, "job": j.label, "at": (j.at > 0).then(|| crate::sys::iso(j.at)), "reason": j.reason })).collect::<Vec<_>>(),
             "updates": crate::services::server_updates(&c.cx.app.cfg).map(|(n, reboot)| json!({ "waiting": n, "reboot_required": reboot })),
+            "ssh_keys_open": crate::services::ssh_keys_open(&c.cx.app.cfg),
             "schema_version": db::schema_version(),
             "php_versions": PHP_VERSIONS,
         }))
@@ -236,6 +237,9 @@ pub fn routes() -> Router<ApiRoute> {
         let (domain, password) = domains::sftp_enable(c.cx, c.actor, c.id("id"))?;
         ok(with(domains::serialize(c.cx, &domain)?, "sftp_password", json!(password)))
     });
+    def!("PUT", "/domains/:id/sftp/keys", "Replace the public SSH keys of the site's SFTP login. Body: keys (one per line; empty removes them). They sign in while SFTP is on.", false, |c| {
+        ok(domains::serialize(c.cx, &domains::sftp_keys(c.cx, c.actor, c.id("id"), &c.text("keys"))?)?)
+    });
     def!("DELETE", "/domains/:id/sftp", "Turn off SFTP for the site.", false, |c| ok(domains::serialize(c.cx, &domains::sftp_disable(c.cx, c.actor, c.id("id"))?)?));
 
     def!("GET", "/domains/:id/logs", "The end of the site's access and error log (up to 64 KB each, updated every minute).", false, |c| {
@@ -284,7 +288,7 @@ pub fn routes() -> Router<ApiRoute> {
     // ---- mailboxes ----
     def!("GET", "/domains/:id/mailboxes", "List mailboxes of a domain.", false, |c| {
         let (domain, boxes) = mailboxes::list(c.cx, c.actor, c.id("id"))?;
-        ok(boxes.iter().map(|b| mailboxes::serialize(b, &domain)).collect())
+        ok(boxes.iter().map(|b| with(mailboxes::serialize(b, &domain), "used_bytes", mailboxes::used_bytes(c.cx, &format!("{}@{}", b.local_part, domain.name)))).collect())
     });
     def!("POST", "/domains/:id/mailboxes", "Create a mailbox. Body: local_part, password, quota_mb?.", false, |c| {
         let (domain, mailbox) = mailboxes::create(c.cx, c.actor, c.id("id"), &c.body)?;
@@ -327,6 +331,22 @@ pub fn routes() -> Router<ApiRoute> {
         let (_, path) = files::make_dir(c.cx, c.actor, c.id("id"), dir, name)?;
         created(json!({ "path": path }))
     });
+    def!("POST", "/domains/:id/files/rename", "Give a file or folder another name in its folder. Body: path, name (the new name, no folders).", false, |c| {
+        let (_, path) = files::rename(c.cx, c.actor, c.id("id"), &c.text("path"), &c.text("name"))?;
+        ok(json!({ "path": path }))
+    });
+    def!("POST", "/domains/:id/files/copy", "Copy a file under another name in its folder. Body: path, name (the copy's name, no folders).", false, |c| {
+        let (_, path) = files::copy(c.cx, c.actor, c.id("id"), &c.text("path"), &c.text("name"))?;
+        ok(json!({ "path": path }))
+    });
+    def!("POST", "/domains/:id/files/extract", "Unpack an uploaded archive (.zip, .tar.gz, .tgz) into the folder it lies in. The server does it within seconds; files that exist are kept. Body: path.", false, |c| {
+        let (_, path) = files::extract(c.cx, c.actor, c.id("id"), &c.text("path"))?;
+        ok(json!({ "path": path, "queued": true }))
+    });
+    def!("POST", "/domains/:id/files/move", "Move a file or folder into another folder of the site, keeping its name. Body: path, dir (the target folder; empty for the web root).", false, |c| {
+        let (_, path) = files::move_into(c.cx, c.actor, c.id("id"), &c.text("path"), &c.text("dir"))?;
+        ok(json!({ "path": path }))
+    });
     def!("DELETE", "/domains/:id/files", "Delete a file or folder (recursive). ?path=", false, |c| {
         let (_, path) = files::remove(c.cx, c.actor, c.id("id"), &c.query("path"))?;
         ok(json!({ "path": path }))
@@ -334,13 +354,16 @@ pub fn routes() -> Router<ApiRoute> {
 
     // ---- databases ----
     def!("GET", "/databases", "List databases. Admins may filter with ?owner_id=.", false, |c| {
-        ok(databases::list(c.cx, c.actor, c.owner_filter()?)?.iter().map(databases::serialize).collect())
+        ok(databases::list(c.cx, c.actor, c.owner_filter()?)?.iter().map(|d| with(databases::serialize(d), "size_bytes", databases::used_bytes(c.cx, &d.name))).collect())
     });
     def!("POST", "/databases", "Create a database. Body: name, domain_id?, owner_id? (admin). The password is returned once.", false, |c| {
         let (row, password) = databases::create(c.cx, c.actor, &c.body)?;
         created(with(databases::serialize(&row), "password", password))
     });
-    def!("GET", "/databases/:id", "Get a database.", false, |c| ok(databases::serialize(&databases::get(c.cx, c.actor, c.id("id"))?)));
+    def!("GET", "/databases/:id", "Get a database.", false, |c| {
+        let d = databases::get(c.cx, c.actor, c.id("id"))?;
+        ok(with(databases::serialize(&d), "size_bytes", databases::used_bytes(c.cx, &d.name)))
+    });
     def!("POST", "/databases/:id/reset-password", "Generate a new password (returned once).", false, |c| {
         let (row, password) = databases::reset_password(c.cx, c.actor, c.id("id"))?;
         ok(with(databases::serialize(&row), "password", password))

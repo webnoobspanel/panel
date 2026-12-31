@@ -222,11 +222,22 @@ fn index(rq: &Rq) -> Res<Resp> {
           {}
         </section>
       </div>
+      <form method="post" action="/account/email" class="card form" id="email">
+        {}
+        <h2>E-mail address</h2>
+        <div class="grid">
+          <label>E-mail address <input type="email" name="email" required maxlength="254" value="{}" autocomplete="email"></label>
+          <label>Current password <input type="password" name="password" required maxlength="256" autocomplete="current-password"></label>
+        </div>
+        <div class="actions"><button class="button secondary" type="submit">Save address</button></div>
+      </form>
       {}
       {}"#,
         page_head(t("Account"), Head { intro: Some(html!(r#"Signed in as <span class="mono lime">{}</span> · {}"#, user.username, user.email)), ..Head::default() }),
         password_form(rq, false),
         two_factor_section(rq)?,
+        csrf_field(rq),
+        user.email,
         sessions_section(rq)?,
         api_tokens_section(rq)?
     );
@@ -332,6 +343,15 @@ fn disable_two_factor(rq: &Rq) -> Res<Resp> {
 
 pub fn register(r: &mut Routes) {
     get(r, "/account", index);
+    post(r, "/account/email", |rq| {
+        // The address is where an admin reaches the customer: a stolen session must not move it.
+        require_password(rq, &rq.f("password"))?;
+        let email = v::email(&rq.f("email"))?;
+        db::exec(rq.cx.db, "UPDATE users SET email = ? WHERE id = ?", params![email, rq.user().id])?;
+        audit(rq.cx, &rq.actor(), "account.email", Some(&email))?;
+        rq.set_flash("ok", "E-mail address saved.")?;
+        Ok(Resp::redirect("/account#email"))
+    });
     post(r, "/account/tokens", create_token);
     post(r, "/account/tokens/:tokenId/revoke", |rq| {
         let row = tokens::revoke(rq.cx, &rq.actor(), rq.id("tokenId"))?;

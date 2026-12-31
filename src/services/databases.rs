@@ -39,6 +39,13 @@ pub fn prefix_for(username: &str) -> String {
     username.replace('-', "_").chars().take(8).collect()
 }
 
+/// How much the database holds, as the agent last measured it (hourly). None until it has.
+pub fn used_bytes(cx: Cx, name: &str) -> Option<u64> {
+    let raw = std::fs::read_to_string(cx.app.cfg.status_dir.join("usage.json")).ok()?;
+    let report: Value = serde_json::from_str(&raw).ok()?;
+    report["db_kb"][name].as_u64()?.checked_mul(1024)
+}
+
 pub fn serialize(d: &Database) -> Value {
     json!({
         "id": d.id,

@@ -38,12 +38,14 @@ import (
 )
 
 type Agent struct {
-	Generated, Vhosts, KeyFile, NginxDir, PHPDir, LEDir, Archive, Plugins, MailDir, ACMEEmail, WebUser, PanelUser, CronDir, BackupDir, StatusDir, DKIMUser, DovecotGroup, VmailDir, NginxLogs, ProtectDir, ProtectConf, WordPressURL string
-	BackupKeep                                                                                                                                                                                                                       int
+	Generated, Vhosts, KeyFile, NginxDir, PHPDir, LEDir, Archive, Plugins, MailDir, ACMEEmail, WebUser, PanelUser, CronDir, BackupDir, StatusDir, DKIMUser, DovecotGroup, PostfixGroup, VmailDir, NginxLogs, ProtectDir, ProtectConf, WordPressURL, SFTPKeys string
+	BackupKeep                                                                                                                                                                                                                                               int
 
 	healthAt     time.Time
 	usageAt      time.Time
 	catchAllDone bool
+	statusClosed bool
+	mailClosed   bool
 
 	logsAt   time.Time
 	bad      map[string]string // input path -> content that already failed, so a broken file is logged once
@@ -81,8 +83,10 @@ func main() {
 	flag.StringVar(&a.BackupDir, "backup-dir", "/var/lib/webnoobs-agent/backups", "where the nightly backups go; empty turns them off")
 	flag.IntVar(&a.BackupKeep, "backup-keep", 7, "how many nightly backups to keep")
 	flag.StringVar(&a.DKIMUser, "dkim-user", "opendkim", "user that must be able to read the DKIM keys; empty leaves them to root")
+	flag.StringVar(&a.PostfixGroup, "postfix-group", "postfix", "group that must be able to read the lists of mailboxes and forwards; empty leaves them readable by everyone")
 	flag.StringVar(&a.DovecotGroup, "dovecot-group", "dovecot", "group that must be able to read the mailbox password file; empty leaves it to root")
 	flag.StringVar(&a.ProtectDir, "protect-dir", "/etc/webnoobs/protect", "where the logins of password-protected folders are kept")
+	flag.StringVar(&a.SFTPKeys, "sftp-keys-dir", "/etc/webnoobs/sftp-keys", "where the public SSH keys of the sites' SFTP logins are kept, one file per account (sshd's AuthorizedKeysFile points here)")
 	flag.StringVar(&a.ProtectConf, "protect-conf", "/etc/nginx/conf.d/webnoobs-protect.conf", "nginx file (http level) that switches the password protection on")
 	flag.StringVar(&a.WordPressURL, "wordpress-url", "https://wordpress.org/latest.tar.gz", "what \"Install WordPress\" downloads; its SHA-1 is expected at the same address plus .sha1")
 	flag.StringVar(&a.NginxLogs, "nginx-logs", "/var/log/nginx", "where nginx writes the per-site logs named in the vhosts")
@@ -101,12 +105,52 @@ func main() {
 	}
 }
 
+// sshdOpen reports whether sshd, by its own account of its settings for a site account, would read
+// keys from that account's folder. The folder is the account's: PHP can write a key there.
+func sshdOpen(settings string) bool {
+	for _, line := range strings.Split(strings.ToLower(settings), "\n") {
+		if strings.HasPrefix(line, "authorizedkeysfile ") {
+			for _, f := range strings.Fields(line)[1:] {
+				if f != "none" && !strings.HasPrefix(f, "/etc/") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func (a *Agent) Pass() {
+	// The panel's folders are read, renamed in and deleted from as root: none of them may be a link to elsewhere.
+	entries, _ := os.ReadDir(a.Generated)
+	for _, e := range entries {
+		if e.Type()&os.ModeSymlink != 0 {
+			log.Printf("%s is a link: nothing is applied until it is removed", filepath.Join(a.Generated, e.Name()))
+			return
+		}
+	}
 	// A failed input is retried hourly: DNS for a certificate may resolve later.
 	if a.bad == nil || time.Since(a.badSince) > time.Hour {
 		a.bad, a.badSince = map[string]string{}, time.Now()
 	}
+	// What the agent reports names every customer's sites, mailboxes and databases: for the panel only.
+	// Without the panel's group the folder stays as it is, or the panel could not read it either.
+	if !a.statusClosed {
+		a.statusClosed = true
+		// 0755 here: the folders above stay open, and so does this one if the next step fails.
+		if err := os.MkdirAll(a.StatusDir, 0o755); err != nil {
+			log.Printf("status: %v", err)
+		} else if _, err := run("", "chown", "root:"+a.PanelUser, a.StatusDir); err != nil {
+			log.Printf("status: %v (%s stays readable for every account on the server)", err, a.StatusDir)
+		} else {
+			os.Chmod(a.StatusDir, 0o750)
+		}
+	}
 	a.syncNginx()
+	if !a.mailClosed {
+		a.mailClosed = true
+		a.closeMailLists() // lists written before this was the rule
+	}
 	a.syncCron()
 	a.jobs("databases", a.databaseJob)
 	a.jobs("mail", a.mailJob)
@@ -117,6 +161,7 @@ func (a *Agent) Pass() {
 	a.jobs("protect", a.protectJob)
 	a.jobs("apps", a.appJob)
 	a.jobs("certs", a.certJob)
+	a.jobs("extract", a.extractJob)
 	a.jobs("services", a.serviceJob)
 	a.jobs("backup", a.backupJob)
 	a.removed()
@@ -160,6 +205,38 @@ func (a *Agent) serviceNames() []string {
 		}
 	}
 	return names
+}
+
+// extractJob unpacks an archive the customer uploaded, into the folder it lies in.
+// It runs as the site's own account, so an archive reaches nothing the site's
+// PHP could not reach either. Files that exist are kept.
+func (a *Agent) extractJob(raw []byte) error {
+	var job struct{ Domain, Path string }
+	if err := json.Unmarshal(raw, &job); err != nil {
+		return err
+	}
+	if !validHostname(job.Domain) || !exists(filepath.Join(a.Generated, "nginx", job.Domain+".conf")) {
+		return errors.New("no such site")
+	}
+	for _, seg := range strings.Split(job.Path, "/") {
+		if seg == "" || seg == "." || seg == ".." || strings.ContainsAny(seg, "\x00\n\\") || len(job.Path) > 1000 {
+			return errors.New("not a path inside the site")
+		}
+	}
+	file := a.docroot(job.Domain) + "/" + job.Path
+	dir := file[:strings.LastIndex(file, "/")]
+	var unpack []string
+	switch lower := strings.ToLower(job.Path); {
+	case strings.HasSuffix(lower, ".zip"):
+		unpack = []string{"unzip", "-n", "-q", file, "-d", dir}
+	case strings.HasSuffix(lower, ".tar.gz"), strings.HasSuffix(lower, ".tgz"):
+		unpack = []string{"tar", "-xzf", file, "-C", dir, "--skip-old-files", "--no-same-owner"}
+	default:
+		return errors.New("not an archive the server can unpack (zip, tar.gz)")
+	}
+	// shortcut: stopped after five minutes, and nothing tells the customer when it is done; report to status/ if they ask.
+	_, err := run("", "runuser", append([]string{"-u", siteUser(job.Domain), "--", "timeout", "300"}, unpack...)...)
+	return err
 }
 
 // serviceJob restarts one of those services for an admin.
@@ -218,10 +295,28 @@ func (a *Agent) usage(now time.Time) {
 	if len(mailKB) > 0 {
 		report["mail_kb"] = mailKB
 	}
+	// What each database holds, by MariaDB's own count of data and indexes (an estimate for InnoDB).
+	if out, err := run("SELECT table_schema, CEIL(SUM(data_length + index_length) / 1024) FROM information_schema.tables GROUP BY table_schema", "mysql", "-N", "-B"); err == nil {
+		dbKB := map[string]int64{}
+		for _, line := range strings.Split(out, "\n") {
+			name, size, _ := strings.Cut(strings.TrimSpace(line), "\t")
+			if n, perr := strconv.ParseInt(size, 10, 64); perr == nil && identRe.MatchString(name) {
+				dbKB[name] = n
+			}
+		}
+		if len(dbKB) > 0 {
+			report["db_kb"] = dbKB
+		}
+	}
 	// Package updates that wait, by the lists apt last fetched (its own daily timer does that). -s only simulates.
 	if out, err := run("", "apt-get", "-s", "-o", "Debug::NoLocking=true", "upgrade"); err == nil {
 		report["updates"] = strings.Count("\n"+out, "\nInst ")
 		report["reboot_required"] = exists("/var/run/reboot-required")
+	}
+	// The sshd wiring from the README, missing or older than its second block: said hourly until it is fixed.
+	if out, err := run("", "sshd", "-T", "-C", "user=wn-000000000000,host=localhost,addr=127.0.0.1"); err == nil && sshdOpen(out) {
+		log.Print("WARNING: sshd accepts SSH keys from a site's own folder, so a customer can sign in with a key of their own and forward ports. Add the block 'Match User wn-*' from the agent's README to sshd's configuration.")
+		report["ssh_keys_open"] = true
 	}
 	raw, _ := json.Marshal(report)
 	if err := writeAtomic(filepath.Join(a.StatusDir, "usage.json"), raw, 0o644); err != nil {
@@ -277,6 +372,9 @@ func (a *Agent) publishLogs(now time.Time) {
 			continue
 		}
 		for _, kind := range []string{"access", "error"} {
+			// nginx creates its logs readable by everyone: visitors of one site are not for another site's account.
+			// shortcut: a new log stays open until this runs (up to a minute), close /var/log/nginx itself if that matters.
+			os.Chmod(filepath.Join(a.NginxLogs, "wn-"+name+"."+kind+".log"), 0o640)
 			data := tail(filepath.Join(a.NginxLogs, "wn-"+name+"."+kind+".log"), 64<<10)
 			dst := filepath.Join(dir, name+"."+kind+".log")
 			if old, err := os.ReadFile(dst); (err == nil && bytes.Equal(old, data)) || (err != nil && len(data) == 0) {
@@ -437,6 +535,28 @@ func readInput(file string) ([]byte, error) {
 	return os.ReadFile(file)
 }
 
+// closeMailLists takes every customer's addresses and forward targets out of
+// other accounts' reach: Postfix's group reads them, nobody else. A list whose
+// group cannot be set stays open, or mail would stop.
+// shortcut: a rewritten list is open for the moment before this runs, write it closed from the start if that matters.
+func (a *Agent) closeMailLists() {
+	if a.PostfixGroup == "" {
+		return
+	}
+	for _, m := range []string{"mailboxes", "domains", "forwards", "forward-domains"} {
+		for _, file := range []string{filepath.Join(a.MailDir, m), filepath.Join(a.MailDir, m+".db")} {
+			if !exists(file) {
+				continue
+			}
+			if _, err := run("", "chown", "root:"+a.PostfixGroup, file); err != nil {
+				log.Printf("mail: %v (%s stays readable for every account on the server)", err, file)
+				continue
+			}
+			os.Chmod(file, 0o640)
+		}
+	}
+}
+
 func writeAtomic(file string, data []byte, mode os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		return err
@@ -536,6 +656,9 @@ func validateVhost(name, root string, conf []byte) (php string, ssl bool, err er
 		"location /.well-known/acme-challenge/ { root " + root + "; }",
 		"location / { return 301 https://$host$request_uri; }",
 		"location / { return 503; }",
+		// The preferred one of the site's own two names; nothing else can stand in either place.
+		"if ($host = www." + name + ") { return 301 $scheme://" + name + "$request_uri; }",
+		"if ($host = " + name + ") { return 301 $scheme://www." + name + "$request_uri; }",
 		"listen 443 ssl;", "listen [::]:443 ssl;", "http2 on;",
 		"ssl_certificate /etc/letsencrypt/live/" + name + "/fullchain.pem;",
 		"ssl_certificate_key /etc/letsencrypt/live/" + name + "/privkey.pem;",
@@ -755,7 +878,7 @@ func keep(files ...string) func() {
 // certJob installs a certificate the customer brought for their site, or
 // removes it again so the site goes back to Let's Encrypt. What the panel
 // shows comes from status/certs/<domain>.json.
-// shortcut: nothing renews such a certificate or warns before it runs out; the panel shows the date.
+// shortcut: nothing renews such a certificate; the panel warns its owner 30 days before it runs out.
 func (a *Agent) certJob(raw []byte) error {
 	var job struct {
 		Action, Domain, Cert string
@@ -1410,6 +1533,7 @@ func (a *Agent) mailJob(raw []byte) error {
 			return err
 		}
 	}
+	a.closeMailLists()
 	a.hook("mail-"+job.Action, map[string]any{"address": job.Address})
 	return nil
 }
@@ -1454,6 +1578,7 @@ func (a *Agent) removed() {
 		os.Remove(filepath.Join(a.StatusDir, "logs", name+".stats.json"))
 		os.RemoveAll(filepath.Join(a.ProtectDir, name))
 		os.Remove(filepath.Join(a.StatusDir, "apps", name+".json"))
+		os.Remove(filepath.Join(a.SFTPKeys, siteUser(name)))
 		// The next owner of the name must not be served with a key the last one holds.
 		if live := filepath.Join(a.LEDir, "live", name); exists(filepath.Join(live, ownCertMark)) {
 			os.RemoveAll(live)
@@ -1537,10 +1662,12 @@ func (a *Agent) syncCron() {
 			continue
 		}
 		delete(a.bad, f)
+		// A customer's commands are nobody else's to read; cron itself reads as root.
 		if old, _ := os.ReadFile(dst); string(old) == tab {
+			os.Chmod(dst, 0o600) // files written before this was the rule
 			continue
 		}
-		if err := writeAtomic(dst, []byte(tab), 0o644); err != nil {
+		if err := writeAtomic(dst, []byte(tab), 0o600); err != nil {
 			log.Printf("cron: %v", err)
 			continue
 		}
@@ -1656,6 +1783,7 @@ func (a *Agent) syncForwards() {
 	if !changed {
 		return
 	}
+	defer a.closeMailLists()
 	for _, m := range []string{"forwards", "forward-domains"} {
 		if _, err := run("", "postmap", filepath.Join(a.MailDir, m)); err != nil {
 			log.Printf("forwards: %v", err)
@@ -1852,6 +1980,7 @@ func (a *Agent) sftpJob(raw []byte) error {
 	var job struct {
 		Action, Domain string
 		Password       *string
+		Keys           []string
 	}
 	if err := json.Unmarshal(raw, &job); err != nil {
 		return err
@@ -1876,6 +2005,23 @@ func (a *Agent) sftpJob(raw []byte) error {
 		}
 		stdin = user + ":" + password + "\n"
 		steps = [][]string{{"groupadd", "-f", sftpGroup}, {"usermod", "-aG", sftpGroup, user}, {"chpasswd"}}
+	case "keys":
+		// The whole list each time. The file is root's: the account cannot add keys or options to it.
+		// sshd reads it only for members of the SFTP group, so the keys work while SFTP is on.
+		if len(job.Keys) > 10 {
+			return errors.New("too many keys")
+		}
+		for _, k := range job.Keys {
+			if !sshKeyRe.MatchString(k) {
+				return errors.New("not a public SSH key")
+			}
+		}
+		file := filepath.Join(a.SFTPKeys, user)
+		if len(job.Keys) == 0 {
+			os.Remove(file)
+			return nil
+		}
+		return writeAtomic(file, []byte(strings.Join(job.Keys, "\n")+"\n"), 0o644)
 	case "disable":
 		steps = [][]string{{"passwd", "-l", user}, {"gpasswd", "-d", user, sftpGroup}}
 	default:
@@ -1893,6 +2039,9 @@ func (a *Agent) sftpJob(raw []byte) error {
 	a.hook("sftp-"+job.Action, map[string]any{"domain": job.Domain, "user": user})
 	return nil
 }
+
+// A key line with nothing in front of the type: no options such as command= or permitopen=.
+var sshKeyRe = regexp.MustCompile(`^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/]{60,1000}={0,2}( [A-Za-z0-9@._+-]{1,64})?$`)
 
 var dayRe = regexp.MustCompile(`^20[0-9]{2}-[0-9]{2}-[0-9]{2}$`)
 
@@ -2290,7 +2439,7 @@ func (a *Agent) pluginJobs() {
 	for _, d := range dirs {
 		kind := d.Name()
 		switch kind {
-		case "nginx", "databases", "mail", "removed", "cron", "restore", "sftp", "forwards", "protect", "apps", "certs", "services", "backup":
+		case "nginx", "databases", "mail", "removed", "cron", "restore", "sftp", "forwards", "protect", "apps", "certs", "services", "backup", "extract":
 			continue
 		}
 		if !d.IsDir() || !kindRe.MatchString(kind) || !exists(filepath.Join(a.Plugins, kind)) {

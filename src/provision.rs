@@ -120,6 +120,8 @@ pub struct Vhost<'a> {
     pub php_display_errors: bool,
     /// Serve 404.html and 50x.html from the web root for errors.
     pub error_pages: bool,
+    /// "bare" or "www": visitors on the other of the two names are sent to this one. Anything else: both answer.
+    pub preferred: &'a str,
     /// Addresses and networks to turn away, space separated; anything that is not one is left out.
     pub blocked_ips: &'a str,
     /// More names for the same site; each also answers with "www.".
@@ -179,6 +181,12 @@ pub fn nginx_config(cfg: &Config, d: &Vhost) -> Res<String> {
     if d.php_display_errors {
         php_extra.push_str("        fastcgi_param PHP_VALUE \"display_errors=1\";\n");
     }
+    // Only the site's own name and its www; aliases keep answering as they are.
+    let preferred = match d.preferred {
+        "bare" => "    if ($host = www.@NAME@) { return 301 $scheme://@NAME@$request_uri; }\n",
+        "www" => "    if ($host = @NAME@) { return 301 $scheme://www.@NAME@$request_uri; }\n",
+        _ => "",
+    };
     let mut error_pages = String::from(if d.error_pages { "    error_page 404 /404.html;\n    error_page 500 502 503 504 /50x.html;\n" } else { "" });
     // A site that redirects its visitors elsewhere blocks nobody: nginx answers a "return" before it looks at "deny".
     for ip in d.blocked_ips.split_whitespace().filter_map(ip_or_net).take(MAX_BLOCKED_IPS) {
@@ -189,21 +197,21 @@ pub fn nginx_config(cfg: &Config, d: &Vhost) -> Res<String> {
         let alias = hostname(alias)?;
         aliases.push_str(&format!(" {alias} www.{alias}"));
     }
-    Ok(out.replace("@ERRORPAGES@", &error_pages).replace("@PHPEXTRA@", &php_extra).replace("@TARGET@", d.redirect_to).replace("@ALIASES@", &aliases).replace("@NAME@", &name).replace("@ROOT@", &root).replace("@PHP@", php).replace("@UPLOAD@", &upload.to_string()).replace("@MEMORY@", &memory.to_string()))
+    Ok(out.replace("@ERRORPAGES@", &format!("{preferred}{error_pages}")).replace("@PHPEXTRA@", &php_extra).replace("@TARGET@", d.redirect_to).replace("@ALIASES@", &aliases).replace("@NAME@", &name).replace("@ROOT@", &root).replace("@PHP@", php).replace("@UPLOAD@", &upload.to_string()).replace("@MEMORY@", &memory.to_string()))
 }
 
 pub fn sync_domain(cx: Cx, domain_id: i64) -> Res<()> {
     let row = db::one(
         cx.db,
-        "SELECT d.name, d.php_version, d.ssl_enabled, d.force_https, d.status, u.disabled, d.upload_mb, d.php_memory_mb, d.redirect_to, d.php_seconds, d.php_display_errors, d.error_pages, d.blocked_ips, d.offline FROM domains d JOIN users u ON u.id = d.user_id WHERE d.id = ?",
+        "SELECT d.name, d.php_version, d.ssl_enabled, d.force_https, d.status, u.disabled, d.upload_mb, d.php_memory_mb, d.redirect_to, d.php_seconds, d.php_display_errors, d.error_pages, d.blocked_ips, d.offline, d.preferred_name FROM domains d JOIN users u ON u.id = d.user_id WHERE d.id = ?",
         [domain_id],
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, r.get::<_, bool>(3)?, r.get::<_, String>(4)?, r.get::<_, bool>(5)?, r.get::<_, i64>(6)?, r.get::<_, i64>(7)?, r.get::<_, String>(8)?, r.get::<_, i64>(9)?, r.get::<_, bool>(10)?, r.get::<_, bool>(11)?, r.get::<_, String>(12)?, r.get::<_, bool>(13)?)),
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, r.get::<_, bool>(3)?, r.get::<_, String>(4)?, r.get::<_, bool>(5)?, r.get::<_, i64>(6)?, r.get::<_, i64>(7)?, r.get::<_, String>(8)?, r.get::<_, i64>(9)?, r.get::<_, bool>(10)?, r.get::<_, bool>(11)?, r.get::<_, String>(12)?, r.get::<_, bool>(13)?, r.get::<_, String>(14)?)),
     )?;
-    let Some((name, php, ssl, force, status, owner_suspended, upload_mb, php_memory_mb, redirect_to, php_seconds, php_display_errors, error_pages, blocked_ips, offline)) = row else { return Ok(()) };
+    let Some((name, php, ssl, force, status, owner_suspended, upload_mb, php_memory_mb, redirect_to, php_seconds, php_display_errors, error_pages, blocked_ips, offline, preferred)) = row else { return Ok(()) };
     // A suspended account takes all of its sites offline without touching each domain's own status.
     let aliases = db::all(cx.db, "SELECT name FROM domain_aliases WHERE domain_id = ? ORDER BY name", [domain_id], |r| r.get::<_, String>(0))?;
     let vhost = Vhost { name: &name, php_version: &php, ssl_enabled: ssl, force_https: force, // Offline by the owner's own choice looks the same to visitors and to the agent.
-        suspended: owner_suspended || status == "suspended" || offline, upload_mb, php_memory_mb, php_seconds, php_display_errors, error_pages, blocked_ips: &blocked_ips, aliases: &aliases, redirect_to: &redirect_to };
+        suspended: owner_suspended || status == "suspended" || offline, upload_mb, php_memory_mb, php_seconds, php_display_errors, error_pages, preferred: &preferred, blocked_ips: &blocked_ips, aliases: &aliases, redirect_to: &redirect_to };
     let conf = nginx_config(&cx.app.cfg, &vhost)?;
     let generated = &cx.app.cfg.generated_dir;
     write_atomic(&generated.join("nginx").join(format!("{}.conf", hostname(&name)?)), &conf)?;
@@ -335,6 +343,12 @@ pub fn write_forwards(cx: Cx, domain: &str, forwards: &[(String, String)]) -> Re
     write_atomic(&file, &format!("{}\n", json!({ "forwards": list })))
 }
 
+/// Hands the agent the whole list of public SSH keys for the site's SFTP login.
+pub fn write_sftp_keys_job(cx: Cx, domain: &str, keys: &[String]) -> Res<()> {
+    let name = hostname(domain)?;
+    write_job(cx, "sftp", &format!("keys-{name}"), json!({ "action": "keys", "domain": name, "keys": keys, "at": iso(now()) }))
+}
+
 /// Sets the SFTP password of the site's account (sealed), or with None turns SFTP off.
 pub fn write_sftp_job(cx: Cx, domain: &str, password: Option<&str>) -> Res<()> {
     let name = hostname(domain)?;
@@ -353,6 +367,12 @@ pub fn write_protect_job(cx: Cx, domain: &str, path: &str, login: Option<(&str, 
 /// Ask the agent to restart one of the services it reports.
 pub fn write_service_job(cx: Cx, service: &str) -> Res<()> {
     write_job(cx, "services", &format!("restart-{service}"), json!({ "action": "restart", "service": service, "at": iso(now()) }))
+}
+
+/// Unpack an archive that lies in the site (path from the web root) into its folder.
+pub fn write_extract_job(cx: Cx, domain: &str, path: &str) -> Res<()> {
+    let name = hostname(domain)?;
+    write_job(cx, "extract", &format!("extract-{name}"), json!({ "domain": name, "path": path, "at": iso(now()) }))
 }
 
 /// Install the customer's own certificate (chain, private key), or with None go back to Let's Encrypt.

@@ -63,6 +63,27 @@ pub fn register(r: &mut Routes) {
                 reboot.then(|| html!("<strong>The server needs a restart</strong> to finish an update."))
             )
         });
+        let ssh_notice = (user.is_admin && crate::services::ssh_keys_open(&cx.app.cfg)).then(|| {
+            html!(
+                r#"<div class="notice"><div><strong>SSH on this server accepts keys from a site’s own folder.</strong> A customer can sign in with a key of their own and forward ports. Add the block <span class="mono" translate="no">Match User wn-*</span> from the agent’s README to the SSH server’s configuration.</div></div>"#
+            )
+        });
+        // Nothing renews a certificate the customer brought, so say so before visitors get the warning.
+        let soon = crate::sys::iso_date(crate::sys::now() + 30 * 86_400_000);
+        let running_out: Vec<Html> = domains
+            .iter()
+            .filter_map(|d| {
+                let c = crate::services::certs::status(cx, d).filter(|c| c.installed && !c.expires.is_empty() && c.expires < soon)?;
+                Some(html!(r#"<li><a href="/domains/{}" translate="no">{}</a> · {}</li>"#, d.id.to_string(), d.name, c.expires))
+            })
+            .collect();
+        let cert_notice = (!running_out.is_empty()).then(|| {
+            html!(
+                r#"<div class="notice"><div><strong>A site’s own certificate runs out within 30 days, or already has.</strong> Nothing renews it: put in a new one, or remove it and the site goes back to Let’s Encrypt.
+        <ul>{}</ul></div></div>"#,
+                running_out
+            )
+        });
         let failed = if user.is_admin { crate::services::failed_jobs(&cx.app.cfg) } else { vec![] };
         let failed_notice = (!failed.is_empty()).then(|| {
             let lines: Vec<Html> = failed
@@ -165,6 +186,8 @@ pub fn register(r: &mut Routes) {
       {}
       {}
       {}
+      {}
+      {}
 
       <section class="stats">
         {}
@@ -197,7 +220,9 @@ pub fn register(r: &mut Routes) {
             two_factor_notice,
             agent_notice,
             updates_notice,
+            ssh_notice,
             failed_notice,
+            cert_notice,
             stats,
             domain_list,
             receipt(Receipt {

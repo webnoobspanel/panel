@@ -229,6 +229,71 @@ fn file_manager_traversal_is_refused_normal_edits_work() {
     alice.post(&format!("/domains/{id}/files/new"), &[("dir", "assets"), ("name", "site.css")]);
     let listing = alice.get(&format!("/domains/{id}/files?path=assets"));
     assert!(listing.text.contains("site.css"));
+    // Rename: inside the folder only, never over something that exists.
+    let docroot = site.dir.join("vhosts/alice-shop.com/httpdocs");
+    assert!(listing.text.contains(r#"<option value="assets/site.css">"#));
+    alice.post(&format!("/domains/{id}/files/rename"), &[("path", "assets/site.css"), ("name", "main.css")]);
+    assert!(docroot.join("assets/main.css").exists() && !docroot.join("assets/site.css").exists());
+    alice.post(&format!("/domains/{id}/files/rename"), &[("path", "assets"), ("name", "static")]);
+    assert!(docroot.join("static/main.css").exists());
+    // The editor refuses a file that is not text.
+    std::fs::write(docroot.join("logo.bin"), [0x89, 0, 1]).unwrap();
+    let bin = alice.get(&format!("/domains/{id}/files/edit?path=logo.bin"));
+    assert_eq!(bin.status, 400);
+    assert!(bin.text.contains("Binary files cannot be edited"));
+    std::fs::remove_file(docroot.join("logo.bin")).unwrap();
+    for bad in ["../../escaped", "a/b", "hello.php", ""] {
+        alice.post(&format!("/domains/{id}/files/rename"), &[("path", "static"), ("name", bad)]);
+        assert!(docroot.join("static/main.css").exists(), "renamed to {bad:?}");
+    }
+    assert!(fs::read_to_string(docroot.join("hello.php")).unwrap().starts_with("<?php"), "an existing file was replaced");
+    // Move: into an existing folder of the same web root only.
+    alice.post(&format!("/domains/{id}/files/mkdir"), &[("dir", "static"), ("name", "css")]);
+    let mut mv = |path: &str, dir: &str| alice.post(&format!("/domains/{id}/files/move"), &[("path", path), ("dir", dir)]);
+    mv("static/main.css", "static/css");
+    assert!(docroot.join("static/css/main.css").exists() && !docroot.join("static/main.css").exists());
+    for (path, dir) in [("static", "static/css"), ("static", "static"), ("hello.php", "nowhere"), ("hello.php", "../.."), ("hello.php", "static/css/main.css"), ("", "static")] {
+        mv(path, dir);
+        assert!(docroot.join("hello.php").exists() && docroot.join("static/css/main.css").exists(), "moved {path:?} into {dir:?}");
+    }
+    assert!(!site.dir.join("vhosts/hello.php").exists() && !site.dir.join("vhosts/alice-shop.com/hello.php").exists());
+    mv("static/css/main.css", "");
+    assert!(docroot.join("main.css").exists());
+    mv("main.css", "static");
+    alice.post(&format!("/domains/{id}/files/delete"), &[("path", "static/css")]);
+    // Unpack: only an archive that exists in the site becomes a job for the agent.
+    std::fs::write(docroot.join("static/site.ZIP"), b"PK").unwrap();
+    let page = alice.get(&format!("/domains/{id}/files?path=static")).text;
+    assert!(page.contains("Unpack an archive") && !alice.get(&format!("/domains/{id}/files")).text.contains("Unpack an archive"));
+    assert_eq!(page.matches(r#"<option value="static/site.ZIP">"#).count() - page.matches(r#"<option value="static/main.css">"#).count(), 1);
+    // A folder is offered for renaming and moving, not for copying.
+    let root = alice.get(&format!("/domains/{id}/files")).text;
+    assert_eq!((root.matches(r#"<option value="static">"#).count(), root.matches(r#"<option value="hello.php">"#).count()), (2, 3));
+    for path in ["static/site.ZIP", "static/main.css", "static/gone.zip", "../../x.zip", "static"] {
+        alice.post(&format!("/domains/{id}/files/extract"), &[("path", path)]);
+    }
+    let jobs = site.generated("extract");
+    assert!(jobs.len() == 1 && jobs[0].1.contains(r#""domain":"alice-shop.com""#) && jobs[0].1.contains(r#""path":"static/site.ZIP""#), "{jobs:?}");
+    std::fs::remove_file(docroot.join("static/site.ZIP")).unwrap();
+    // Copy: a file, under a free name in its own folder.
+    // A folder holding only folders offers nothing to copy.
+    alice.post(&format!("/domains/{id}/files/mkdir"), &[("dir", ""), ("name", "outer")]);
+    alice.post(&format!("/domains/{id}/files/mkdir"), &[("dir", "outer"), ("name", "inner")]);
+    let outer = alice.get(&format!("/domains/{id}/files?path=outer")).text;
+    assert!(outer.contains("<h2>Rename</h2>") && !outer.contains("Copy a file"));
+    alice.post(&format!("/domains/{id}/files/delete"), &[("path", "outer")]);
+    let mut cp = |path: &str, name: &str| alice.post(&format!("/domains/{id}/files/copy"), &[("path", path), ("name", name)]);
+    cp("static/main.css", "main.css.bak");
+    assert_eq!(std::fs::read(docroot.join("static/main.css.bak")).unwrap(), std::fs::read(docroot.join("static/main.css")).unwrap());
+    cp("hello.php", "../escaped.php");
+    cp("static", "static-copy");
+    cp("hello.php", "hello.php");
+    cp("../../panel.db", "db-copy");
+    assert!(!docroot.join("static-copy").exists() && !docroot.join("db-copy").exists() && !docroot.join("../escaped.php").exists());
+    assert!(std::fs::read_to_string(docroot.join("hello.php")).unwrap().starts_with("<?php"));
+    alice.post(&format!("/domains/{id}/files/delete"), &[("path", "static/main.css.bak")]);
+    alice.post(&format!("/domains/{id}/files/rename"), &[("path", ""), ("name", "gone")]);
+    alice.post(&format!("/domains/{id}/files/rename"), &[("path", "static"), ("name", "assets")]);
     alice.post(&format!("/domains/{id}/files/delete"), &[("path", "assets")]);
     assert!(!site.dir.join("vhosts/alice-shop.com/httpdocs/assets").exists());
     alice.post(&format!("/domains/{id}/files/delete"), &[("path", "")]);
@@ -247,6 +312,21 @@ fn static_files_are_served_from_an_allow_list_only() {
         assert!([303, 404].contains(&c1.get(p).status), "{p}");
     }
     assert_eq!(c1.send("POST", "/static/app.css", None, Some(BASE), &[]).status, 404);
+}
+
+#[test]
+fn own_email_address_needs_the_current_password() {
+    let site = site();
+    site.user("alice", "customer");
+    let mut alice = site.login("alice");
+    alice.get("/account");
+    alice.post("/account/email", &[("email", "new@example.org"), ("password", "wrong password!!")]);
+    assert!(alice.get("/account").text.contains("alice@example.com"));
+    alice.post("/account/email", &[("email", "not an address"), ("password", &password_of("alice"))]);
+    assert!(alice.get("/account").text.contains("alice@example.com"));
+    alice.post("/account/email", &[("email", "new@example.org"), ("password", &password_of("alice"))]);
+    let page = alice.get("/account").text;
+    assert!(page.contains("new@example.org") && !page.contains("alice@example.com"));
 }
 
 #[test]
@@ -369,6 +449,14 @@ fn database_passwords_are_shown_once_and_never_stored_in_plain_text() {
     let (name, job) = &jobs[0];
     assert!(name.ends_with("-create-root_shop.json"));
     assert!(!job.contains(&pw));
+
+    // The size is the agent's hourly figure; another database's figure is not shown for this one.
+    fs::create_dir_all(site.dir.join("status")).unwrap();
+    fs::write(site.dir.join("status/usage.json"), r#"{"at":1,"kb":{},"db_kb":{"root_shop":3072,"other_db":999}}"#).unwrap();
+    let page = root.get("/databases").text;
+    assert!(page.contains("3.0 MB") && !page.contains("999"), "{page}");
+    let token = root.api_token(&password_of("root"), &[]).unwrap();
+    assert!(api(&site, Some(&token), "GET", "/databases", None, &[]).text.contains(r#""size_bytes":3145728"#));
     let job: serde_json::Value = serde_json::from_str(job).unwrap();
     assert_eq!((job["action"].as_str(), job["name"].as_str(), job["user"].as_str()), (Some("create"), Some("root_shop"), Some("root_shop")));
     assert_eq!(c::decrypt_secret(&site.app.key, job["password"].as_str().unwrap()).unwrap(), pw);
@@ -586,6 +674,24 @@ fn sftp_passwords_are_shown_once_and_reach_the_agent_sealed() {
     mallory.post(&format!("/domains/{id}/sftp/disable"), &[]);
     assert_eq!(site.generated("sftp").len(), 1);
 
+    // Public keys: only whole, plain key lines reach the agent, and only from the owner.
+    let key = format!("ssh-ed25519 {} alice@laptop", "A".repeat(68));
+    let keys = format!("/domains/{id}/sftp/keys");
+    mallory.post(&keys, &[("keys", &key)]);
+    for bad in [format!("command=\"sh\" {key}"), "-----BEGIN OPENSSH PRIVATE KEY-----".to_string(), format!("{key}\nssh-dss {}", "A".repeat(68)), format!("{key} two words")] {
+        alice.post(&keys, &[("keys", &bad)]);
+    }
+    assert_eq!(site.generated("sftp").len(), 1);
+    alice.post(&keys, &[("keys", &format!("\n  {key}  \n\n"))]);
+    let job = &site.generated("sftp")[1].1;
+    assert!(job.contains(r#""action":"keys""#) && job.contains(&format!(r#""keys":["{key}"]"#)), "{job}");
+    assert!(alice.get(&format!("/domains/{id}")).text.contains(&key));
+    alice.post(&keys, &[("keys", "")]);
+    assert!(site.generated("sftp")[2].1.contains(r#""keys":[]"#));
+    for (name, _) in site.generated("sftp").iter().skip(1) {
+        fs::remove_file(site.dir.join("generated/sftp").join(name)).unwrap();
+    }
+
     alice.post(&format!("/domains/{id}/sftp/disable"), &[]);
     let jobs = site.generated("sftp");
     assert!(jobs[1].1.contains(r#""action":"disable""#) && jobs[1].1.contains(r#""password":null"#));
@@ -775,6 +881,10 @@ fn admins_see_whether_the_agent_is_alive_and_which_services_run() {
     let page = root.get("/").text;
     assert!(page.contains("7 system updates are waiting.") && page.contains("The server needs a restart"), "{page}");
     assert!(!site.login("alice").get("/").text.contains("system updates"));
+    // So is an SSH server that takes keys from a site's own folder.
+    assert!(!page.contains("Match User wn-*"));
+    fs::write(site.dir.join("status/usage.json"), r#"{"at":1,"kb":{},"ssh_keys_open":true}"#).unwrap();
+    assert!(root.get("/").text.contains("Match User wn-*") && !site.login("alice").get("/").text.contains("Match User wn-*"));
 
     // A change the agent gave up on shows up with its reason, for the admin only, until cleared.
     fs::create_dir_all(site.dir.join("generated/mail")).unwrap();
@@ -789,6 +899,12 @@ fn admins_see_whether_the_agent_is_alive_and_which_services_run() {
     fs::write(site.dir.join("generated/certs/1798700000001-000008-set-alice-shop.com.json.failed"), "{}").unwrap();
     assert!(site.login("alice").get(&format!("/domains/{shop}")).text.contains("could not apply 2 changes to this site"));
     fs::remove_file(site.dir.join("generated/certs/1798700000001-000008-set-alice-shop.com.json.failed")).unwrap();
+    // An archive the server could not unpack shows up the same way.
+    fs::create_dir_all(site.dir.join("generated/extract")).unwrap();
+    fs::write(site.dir.join("generated/extract/1798700000002-000009-extract-alice-shop.com.json.failed"), "{}").unwrap();
+    assert!(site.login("alice").get(&format!("/domains/{shop}")).text.contains("could not apply 2 changes to this site"));
+    assert!(site.login("alice").get(&format!("/domains/{shop}/files")).text.contains("could not unpack an archive"));
+    fs::remove_file(site.dir.join("generated/extract/1798700000002-000009-extract-alice-shop.com.json.failed")).unwrap();
     fs::rename(site.dir.join("generated/mail/1798700000000-000007-autoreply-hello@alice-shop.com.json.failed"), site.dir.join("generated/mail/1798700000000-000007-autoreply-hello@my-alice-shop.com.json.failed")).unwrap();
     assert!(!site.login("alice").get(&format!("/domains/{shop}")).text.contains("could not apply"));
     fs::rename(site.dir.join("generated/mail/1798700000000-000007-autoreply-hello@my-alice-shop.com.json.failed"), site.dir.join("generated/mail/1798700000000-000007-autoreply-hello@alice-shop.com.json.failed")).unwrap();
@@ -1124,6 +1240,10 @@ fn an_own_certificate_reaches_the_agent_with_the_key_sealed() {
     fs::write(site.dir.join("status/certs/alice-shop.com.json"), format!(r#"{{"state":"installed","names":["alice-shop.com","*.alice-shop.com","*.com"],"not_after":"{soon}","issuer":"Some CA"}}"#)).unwrap();
     let page = alice.get(&format!("/domains/{id}")).text;
     assert!(page.contains(r#"not valid for <span class="mono" translate="no">www.alice-store.com</span>"#) && page.contains("runs out soon"), "{page}");
+    // The dashboard says so too, to the owner and nobody else's customer.
+    assert!(alice.get("/").text.contains("A site’s own certificate runs out"));
+    site.user("carol", "customer");
+    assert!(!site.login("carol").get("/").text.contains("A site’s own certificate runs out"));
     fs::write(site.dir.join("status/certs/alice-shop.com.json"), r#"{"state":"installed","names":["alice-shop.com"],"not_after":"2020-05-01T12:00:00Z","issuer":"Some CA"}"#).unwrap();
     assert!(alice.get(&format!("/domains/{id}")).text.contains(r#"<em class="pill red">expired</em>"#));
 
@@ -1252,6 +1372,8 @@ fn a_mailbox_can_answer_by_itself_while_its_owner_is_away() {
     assert!(page.contains("1.0 GB") && !page.contains("almost full"), "{page}");
     fs::write(site.dir.join("status/usage.json"), r#"{"at":1,"kb":{},"mail_kb":{"hello@alice-shop.com":1900000}}"#).unwrap();
     assert!(alice.get(&format!("/domains/{id}/mail")).text.contains("almost full"));
+    let token = alice.api_token(&password_of("alice"), &[]).unwrap();
+    assert!(api(&site, Some(&token), "GET", &format!("/domains/{id}/mailboxes"), None, &[]).text.contains(r#""used_bytes":1945600000"#));
     assert!(site.generated("mail").iter().any(|j| j.1.contains(r#""action":"set""#) && j.1.contains(r#""quota_mb":2048"#) && j.1.contains(r#""password":null"#)));
     assert!(site.generated("mail").iter().any(|j| j.1.contains(r#""action":"autoreply""#) && j.1.contains(r#""text":"""#)));
 }
@@ -1326,6 +1448,16 @@ fn a_site_can_turn_away_visitors_by_address() {
     // Saving the form with the field emptied lifts the block.
     alice.post(&settings, &[("php_version", "8.3"), ("blocked_ips", "")]);
     assert!(!conf().contains("deny 2"));
+
+    // The preferred name: one of three words, and the other of the site's two names is sent to it.
+    assert!(!conf().contains("if ("));
+    alice.post(&settings, &[("php_version", "8.3"), ("preferred_name", "evil.example")]);
+    assert!(!conf().contains("if ("));
+    alice.post(&settings, &[("php_version", "8.3"), ("preferred_name", "bare")]);
+    assert!(conf().contains("    if ($host = www.alice-shop.com) { return 301 $scheme://alice-shop.com$request_uri; }\n"), "{}", conf());
+    assert!(alice.get(&format!("/domains/{id}")).text.contains(r#"<option value="bare" selected"#));
+    alice.post(&settings, &[("php_version", "8.3"), ("preferred_name", "both")]);
+    assert!(!conf().contains("if ("));
 }
 
 #[test]

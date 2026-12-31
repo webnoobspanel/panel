@@ -59,6 +59,7 @@ pub fn register(r: &mut Routes) {
               {}
               <td class="mono">{}</td>
               <td class="mono nowrap">{}</td>
+              <td class="mono nowrap">{}</td>
               <td class="right nowrap">
                 <a class="button small secondary" href="/databases/{}/backups">Backups</a>
                 {}
@@ -69,6 +70,7 @@ pub fn register(r: &mut Routes) {
                         d.db_user,
                         user.is_admin.then(|| html!(r#"<td class="mono">{}</td>"#, d.owner)),
                         d.domain.as_deref().unwrap_or("—"),
+                        databases::used_bytes(rq.cx, &d.name).map(crate::sys::format_bytes).unwrap_or_else(|| "—".into()),
                         format_date(d.created_at),
                         d.id,
                         post_button(
@@ -88,7 +90,7 @@ pub fn register(r: &mut Routes) {
                 .collect();
             html!(
                 r#"<div class="table-wrap"><table>
-          <thead><tr><th>Database</th><th>User</th>{}<th>Domain</th><th>Created</th><th><span class="sr-only">Actions</span></th></tr></thead>
+          <thead><tr><th>Database</th><th>User</th>{}<th>Domain</th><th>Size</th><th>Created</th><th><span class="sr-only">Actions</span></th></tr></thead>
           <tbody>
             {}
           </tbody>

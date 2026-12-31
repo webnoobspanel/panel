@@ -3,7 +3,7 @@ use crate::config::{DEFAULT_PHP, PHP_VERSIONS};
 use crate::crypto::{generate_password, sha256};
 use crate::db;
 use crate::error::{http, invalid, Res};
-use crate::provision::{create_docroot, docroot, remove_domain_config, sync_domain, write_mail_job, write_sftp_job};
+use crate::provision::{create_docroot, docroot, remove_domain_config, sync_domain, write_mail_job, write_sftp_job, write_sftp_keys_job};
 use crate::session::User;
 use crate::sys::{iso, now};
 use crate::validate::{self as v, Input};
@@ -20,6 +20,7 @@ pub struct Domain {
     pub force_https: bool,
     pub status: String,
     pub sftp_enabled: bool,
+    pub sftp_keys: String,
     pub upload_mb: i64,
     pub php_memory_mb: i64,
     pub php_seconds: i64,
@@ -29,6 +30,7 @@ pub struct Domain {
     pub offline: bool,
     /// Addresses and networks the site turns away, space separated.
     pub blocked_ips: String,
+    pub preferred_name: String,
     /// Where visitors are sent instead of seeing the site's files; empty = nowhere.
     pub redirect_to: String,
     pub created_at: i64,
@@ -52,6 +54,7 @@ fn map(r: &Row) -> rusqlite::Result<Domain> {
         force_https: r.get("force_https")?,
         status: r.get("status")?,
         sftp_enabled: r.get("sftp_enabled")?,
+        sftp_keys: r.get("sftp_keys")?,
         upload_mb: r.get("upload_mb")?,
         php_memory_mb: r.get("php_memory_mb")?,
         php_seconds: r.get("php_seconds")?,
@@ -59,6 +62,7 @@ fn map(r: &Row) -> rusqlite::Result<Domain> {
         error_pages: r.get("error_pages")?,
         offline: r.get("offline")?,
         blocked_ips: r.get("blocked_ips")?,
+        preferred_name: r.get("preferred_name")?,
         redirect_to: r.get("redirect_to")?,
         created_at: r.get("created_at")?,
         owner: r.get("owner")?,
@@ -174,6 +178,16 @@ pub fn sftp_enable(cx: Cx, actor: &Actor, id: i64) -> Res<(Domain, String)> {
     Ok((domain_for(cx, &actor.user, id)?, password))
 }
 
+/// Replaces the public SSH keys of the site's SFTP login. They sign in while SFTP is on.
+pub fn sftp_keys(cx: Cx, actor: &Actor, id: i64, text: &str) -> Res<Domain> {
+    let domain = writable_domain_for(cx, &actor.user, id)?;
+    let keys = v::ssh_keys(text)?;
+    db::exec(cx.db, "UPDATE domains SET sftp_keys = ? WHERE id = ?", params![keys.join("\n"), domain.id])?;
+    write_sftp_keys_job(cx, &domain.name, &keys)?;
+    audit(cx, actor, "sftp.keys", Some(&format!("{} ({})", domain.name, keys.len())))?;
+    domain_for(cx, &actor.user, id)
+}
+
 pub fn sftp_disable(cx: Cx, actor: &Actor, id: i64) -> Res<Domain> {
     let domain = writable_domain_for(cx, &actor.user, id)?;
     db::exec(cx.db, "UPDATE domains SET sftp_enabled = 0 WHERE id = ?", [domain.id])?;
@@ -199,6 +213,7 @@ pub fn serialize(cx: Cx, d: &Domain) -> Res<Value> {
         "error_pages": d.error_pages,
         "offline": d.offline,
         "blocked_ips": d.blocked_ips.split_whitespace().collect::<Vec<_>>(),
+        "preferred_name": d.preferred_name,
         "redirect_to": (!d.redirect_to.is_empty()).then_some(&d.redirect_to),
         "docroot": docroot(&cx.app.cfg, &d.name)?.display().to_string(),
         "server_ip": cx.app.cfg.server_ip,
@@ -207,6 +222,7 @@ pub fn serialize(cx: Cx, d: &Domain) -> Res<Value> {
         "disk_bytes": disk_bytes(cx, d),
         "sftp_enabled": d.sftp_enabled,
         "sftp_user": site_user(&d.name),
+        "sftp_keys": d.sftp_keys.lines().collect::<Vec<_>>(),
         "dkim_record": dkim_record(cx, d),
         "app": super::apps::status(cx, d).map(|(state, _)| json!({ "name": "wordpress", "state": state })),
     });
@@ -324,9 +340,10 @@ pub fn update(cx: Cx, actor: &Actor, id: i64, input: &Input) -> Res<Domain> {
     } else {
         domain.blocked_ips.clone()
     };
+    let preferred = if v::has(input, "preferred_name") { v::one_of(&v::s(input.get("preferred_name")), &["both", "bare", "www"], "preferred_name")? } else { domain.preferred_name.clone() };
     let offline = if v::has(input, "offline") { v::boolean(input.get("offline"), "offline")? } else { domain.offline };
     let redirect = if v::has(input, "redirect_to") { redirect_target(cx, &domain, &v::s(input.get("redirect_to")))? } else { domain.redirect_to.clone() };
-    db::exec(cx.db, "UPDATE domains SET php_version = ?, ssl_enabled = ?, force_https = ?, upload_mb = ?, php_memory_mb = ?, redirect_to = ?, php_seconds = ?, php_display_errors = ?, error_pages = ?, blocked_ips = ?, offline = ? WHERE id = ?", params![php, ssl, force, upload, memory, redirect, seconds, display_errors, error_pages, blocked, offline, domain.id])?;
+    db::exec(cx.db, "UPDATE domains SET php_version = ?, ssl_enabled = ?, force_https = ?, upload_mb = ?, php_memory_mb = ?, redirect_to = ?, php_seconds = ?, php_display_errors = ?, error_pages = ?, blocked_ips = ?, offline = ?, preferred_name = ? WHERE id = ?", params![php, ssl, force, upload, memory, redirect, seconds, display_errors, error_pages, blocked, offline, preferred, domain.id])?;
     sync_domain(cx, domain.id)?;
     audit(cx, actor, "domain.settings", Some(&format!("{} php={php} ssl={} force_https={} redirect={redirect}", domain.name, ssl as u8, force as u8)))?;
     domain_for(cx, &actor.user, id)
