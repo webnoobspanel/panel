@@ -876,6 +876,10 @@ func TestPoolLimits(t *testing.T) {
 		}
 	}
 	tuned := strings.Replace(string(golden(t, "plain.conf")), "memory_limit=256M\";\n", "memory_limit=256M\";\n        fastcgi_read_timeout 120s;\n        fastcgi_param PHP_VALUE \"display_errors=1\";\n", 1)
+	tuned = strings.Replace(tuned, "client_max_body_size 32m;\n", "client_max_body_size 32m;\n    error_page 404 /404.html;\n    error_page 500 502 503 504 /50x.html;\n", 1)
+	if _, _, err := validateVhost("example.com", root, []byte(strings.Replace(tuned, "/404.html;", "/../../etc/passwd;", 1))); err == nil {
+		t.Error("accepted an error page outside the site")
+	}
 	if _, _, err := validateVhost("example.com", root, []byte(tuned)); err != nil || !strings.Contains(poolLimits([]byte(tuned)), "php_value[max_execution_time] = 120\n") {
 		t.Errorf("longer requests and error display: %v, %q", err, poolLimits([]byte(tuned)))
 	}

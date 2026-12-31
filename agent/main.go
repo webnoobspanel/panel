@@ -493,6 +493,7 @@ func validateVhost(name, root string, conf []byte) (php string, ssl bool, err er
 		"server {", "}", "listen 80;", "listen [::]:80;", "return 503;",
 		"root " + root + ";",
 		"index index.php index.html;",
+		"error_page 404 /404.html;", "error_page 500 502 503 504 /50x.html;",
 		"access_log /var/log/nginx/wn-" + name + ".access.log;",
 		"error_log /var/log/nginx/wn-" + name + ".error.log;",
 		"add_header X-Content-Type-Options nosniff always;",

@@ -385,6 +385,7 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
             <label class="check"><input type="checkbox" name="php_display_errors"{}> Show PHP errors to visitors (only while you are looking for a fault)</label>
             <label class="check"><input type="checkbox" name="ssl_enabled"{}> Serve over HTTPS (Let’s Encrypt)</label>
             <label class="check"><input type="checkbox" name="force_https"{}> Redirect all HTTP traffic to HTTPS</label>
+            <label class="check"><input type="checkbox" name="error_pages"{}> Show my own error pages: <span class="mono" translate="no">404.html</span> and <span class="mono" translate="no">50x.html</span> from the web root</label>
             <label>Send visitors to another address
               <input name="redirect_to" value="{}" maxlength="500" class="mono" placeholder="https://example.org" autocapitalize="none" spellcheck="false">
             </label>
@@ -425,6 +426,7 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
         on(domain.php_display_errors, " checked"),
         on(domain.ssl_enabled, " checked"),
         on(domain.force_https, " checked"),
+        on(domain.error_pages, " checked"),
         domain.redirect_to,
         on_server,
         docroot(&rq.cx.app.cfg, &domain.name)?.display().to_string(),
@@ -509,6 +511,7 @@ pub fn register(r: &mut Routes) {
         input.insert("force_https".into(), json!(rq.f("force_https") == "on"));
         input.insert("redirect_to".into(), json!(rq.f("redirect_to")));
         input.insert("php_display_errors".into(), json!(rq.f("php_display_errors") == "on"));
+        input.insert("error_pages".into(), json!(rq.f("error_pages") == "on"));
         domains::update(rq.cx, &rq.actor(), rq.id("id"), &input)?;
         rq.set_flash("ok", "Settings saved. The config agent picks the change up within a minute.")?;
         Ok(Resp::redirect(&format!("/domains/{}", rq.id("id"))))

@@ -1133,9 +1133,11 @@ fn php_run_time_and_error_display_are_per_site_settings() {
     assert!(conf().contains("fastcgi_read_timeout 300s;") && conf().contains(r#"fastcgi_param PHP_VALUE "display_errors=1";"#), "{}", conf());
     let page = alice.get(&format!("/domains/{id}")).text;
     assert!(page.contains(r#"<option value="300" selected>"#) && page.contains(r#"name="php_display_errors" checked"#));
+    alice.post(&settings, &[("php_version", "8.3"), ("error_pages", "on")]);
+    assert!(conf().contains("    error_page 404 /404.html;\n    error_page 500 502 503 504 /50x.html;\n") && alice.get(&format!("/domains/{id}")).text.contains(r#"name="error_pages" checked"#));
     // Unticking the box turns it off again; the run time stays.
     alice.post(&settings, &[("php_version", "8.3")]);
-    assert!(conf().contains("fastcgi_read_timeout 300s;") && !conf().contains("display_errors"));
+    assert!(conf().contains("fastcgi_read_timeout 300s;") && !conf().contains("display_errors") && !conf().contains("error_page"));
 }
 
 #[test]
