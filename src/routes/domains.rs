@@ -393,6 +393,10 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
             <label class="check"><input type="checkbox" name="ssl_enabled"{}> Serve over HTTPS (Let’s Encrypt)</label>
             <label class="check"><input type="checkbox" name="force_https"{}> Redirect all HTTP traffic to HTTPS</label>
             <label class="check"><input type="checkbox" name="error_pages"{}> Show my own error pages: <span class="mono" translate="no">404.html</span> and <span class="mono" translate="no">50x.html</span> from the web root</label>
+            <label>Turn away visitors from these addresses
+              <textarea name="blocked_ips" rows="2" class="mono" spellcheck="false" placeholder="203.0.113.7">{}</textarea>
+            </label>
+            <p class="hint">One IP address or network (like 203.0.113.0/24) per line. They get “403 Forbidden” on every page of this site.</p>
             <label>Send visitors to another address
               <input name="redirect_to" value="{}" maxlength="500" class="mono" placeholder="https://example.org" autocapitalize="none" spellcheck="false">
             </label>
@@ -434,6 +438,7 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
         on(domain.ssl_enabled, " checked"),
         on(domain.force_https, " checked"),
         on(domain.error_pages, " checked"),
+        domain.blocked_ips.replace(' ', "\n"),
         domain.redirect_to,
         on_server,
         docroot(&rq.cx.app.cfg, &domain.name)?.display().to_string(),
@@ -519,6 +524,7 @@ pub fn register(r: &mut Routes) {
         input.insert("redirect_to".into(), json!(rq.f("redirect_to")));
         input.insert("php_display_errors".into(), json!(rq.f("php_display_errors") == "on"));
         input.insert("error_pages".into(), json!(rq.f("error_pages") == "on"));
+        input.insert("blocked_ips".into(), json!(rq.f("blocked_ips")));
         domains::update(rq.cx, &rq.actor(), rq.id("id"), &input)?;
         rq.set_flash("ok", "Settings saved. The config agent picks the change up within a minute.")?;
         Ok(Resp::redirect(&format!("/domains/{}", rq.id("id"))))

@@ -236,6 +236,10 @@ if [ -f /panel ]; then
   api PUT /domains/$ID/files/content '{"path":"404.html","create":true,"contents":"my own not-found page"}' >/dev/null
   api PATCH /domains/$ID '{"error_pages":true}' >/dev/null; agent
   check "panel: a missing page shows the site's own 404.html, still as 404"  '[ "$(curl -sk -w " %{http_code}" --resolve $D:443:127.0.0.1 https://$D/nothing-here.php)" = "my own not-found page 404" ]'
+  api PATCH /domains/$ID '{"blocked_ips":["127.0.0.1","2001:db8::/32"]}' >/dev/null; agent
+  check "panel: a blocked address gets 403 from the site"                    '[ "$(curl -sk -o /dev/null -w "%{http_code}" --resolve $D:443:127.0.0.1 https://$D/)" = 403 ]'
+  api PATCH /domains/$ID '{"blocked_ips":[]}' >/dev/null; agent
+  check "panel: lifting the block lets the address in again"                 '[ "$(curl -sk -o /dev/null -w "%{http_code}" --resolve $D:443:127.0.0.1 https://$D/)" = 200 ]'
   api PATCH /domains/$ID '{"redirect_to":"https://example.org/new/"}' >/dev/null; agent
   check "panel: a redirected site sends visitors on with their path"        '[ "$(curl -sk -o /dev/null -w "%{http_code} %{redirect_url}" --resolve $D:443:127.0.0.1 "https://$D/a/b?c=1")" = "301 https://example.org/new/a/b?c=1" ]'
   api PATCH /domains/$ID '{"redirect_to":""}' >/dev/null; agent

@@ -65,7 +65,7 @@ fn vhost_config(name: &str, php: &str, ssl: bool, force: bool, suspended: bool) 
 fn vhost_with_aliases(name: &str, php: &str, ssl: bool, force: bool, suspended: bool, aliases: &[String]) -> Result<String, Error> {
     let mut cfg = Config::for_dir(std::path::Path::new("unused"));
     cfg.vhosts_root = "/var/www/vhosts".into();
-    let conf = nginx_config(&cfg, &Vhost { name, php_version: php, ssl_enabled: ssl, force_https: force, suspended, upload_mb: 32, php_memory_mb: 256, php_seconds: 30, php_display_errors: false, error_pages: false, aliases, redirect_to: "" })?;
+    let conf = nginx_config(&cfg, &Vhost { name, php_version: php, ssl_enabled: ssl, force_https: force, suspended, upload_mb: 32, php_memory_mb: 256, php_seconds: 30, php_display_errors: false, error_pages: false, blocked_ips: "", aliases, redirect_to: "" })?;
     // Path separators differ when the tests run on Windows.
     Ok(conf.replace("vhosts\\example.com\\httpdocs", "vhosts/example.com/httpdocs"))
 }
@@ -88,19 +88,19 @@ fn nginx_config_matches_what_the_agent_accepts() {
 
     let mut cfg = Config::for_dir(std::path::Path::new("unused"));
     cfg.vhosts_root = "/var/www/vhosts".into();
-    let redirect = Vhost { name: "example.com", php_version: "8.3", ssl_enabled: true, force_https: false, suspended: false, upload_mb: 32, php_memory_mb: 256, php_seconds: 30, php_display_errors: false, error_pages: false, aliases: &[], redirect_to: "https://example.org/shop" };
+    let redirect = Vhost { name: "example.com", php_version: "8.3", ssl_enabled: true, force_https: false, suspended: false, upload_mb: 32, php_memory_mb: 256, php_seconds: 30, php_display_errors: false, error_pages: false, blocked_ips: "", aliases: &[], redirect_to: "https://example.org/shop" };
     let golden = fs::read_to_string("agent/testdata/redirect.conf").unwrap().replace("\r\n", "\n");
     assert_eq!(nginx_config(&cfg, &redirect).unwrap().replace("vhosts\\example.com\\httpdocs", "vhosts/example.com/httpdocs"), golden);
 
     // The PHP settings beyond the defaults add exactly the two lines the agent's test adds to plain.conf.
-    let tuned = Vhost { name: "example.com", php_version: "8.3", ssl_enabled: false, force_https: false, suspended: false, upload_mb: 32, php_memory_mb: 256, php_seconds: 120, php_display_errors: true, error_pages: true, aliases: &[], redirect_to: "" };
+    let tuned = Vhost { name: "example.com", php_version: "8.3", ssl_enabled: false, force_https: false, suspended: false, upload_mb: 32, php_memory_mb: 256, php_seconds: 120, php_display_errors: true, error_pages: true, blocked_ips: "203.0.113.7 2001:db8::/32 not-an-address 10.0.0.0/33", aliases: &[], redirect_to: "" };
     let plain = fs::read_to_string("agent/testdata/plain.conf").unwrap().replace("\r\n", "\n");
     let memory = "        fastcgi_param PHP_ADMIN_VALUE \"memory_limit=256M\";\n";
     let want = plain.replace(memory, &format!("{memory}        fastcgi_read_timeout 120s;\n        fastcgi_param PHP_VALUE \"display_errors=1\";\n"));
-    let want = want.replace("    client_max_body_size 32m;\n", "    client_max_body_size 32m;\n    error_page 404 /404.html;\n    error_page 500 502 503 504 /50x.html;\n");
+    let want = want.replace("    client_max_body_size 32m;\n", "    client_max_body_size 32m;\n    error_page 404 /404.html;\n    error_page 500 502 503 504 /50x.html;\n    deny 203.0.113.7;\n    deny 2001:db8::/32;\n");
     assert_ne!(want, plain);
     assert_eq!(nginx_config(&cfg, &tuned).unwrap().replace("vhosts\\example.com\\httpdocs", "vhosts/example.com/httpdocs"), want);
-    let odd = Vhost { php_seconds: 99999, php_display_errors: false, error_pages: false, ..tuned };
+    let odd = Vhost { php_seconds: 99999, php_display_errors: false, error_pages: false, blocked_ips: "", ..tuned };
     assert_eq!(nginx_config(&cfg, &odd).unwrap().replace("vhosts\\example.com\\httpdocs", "vhosts/example.com/httpdocs"), plain);
 }
 

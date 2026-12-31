@@ -1261,3 +1261,23 @@ fn a_database_dump_can_be_copied_into_the_folder_of_its_site() {
     let jobs = site.generated("backup");
     assert!(jobs.len() == 1 && jobs[0].1.contains(r#""database":"alice_shop""#) && jobs[0].1.contains(r#""domain":"alice-shop.com""#) && jobs[0].1.contains(r#""day":"2026-12-30""#), "{jobs:?}");
 }
+
+#[test]
+fn a_site_can_turn_away_visitors_by_address() {
+    let site = site();
+    let id = with_alice_domain(&site);
+    let mut alice = site.login("alice");
+    let settings = format!("/domains/{id}/settings");
+    let conf = || fs::read_to_string(site.dir.join("generated/nginx/alice-shop.com.conf")).unwrap();
+    // Nothing but addresses reaches the vhost.
+    for bad in ["all", "203.0.113.7; allow all", "203.0.113.0/33", "example.org"] {
+        alice.post(&settings, &[("php_version", "8.3"), ("blocked_ips", bad)]);
+        assert!(!conf().contains("deny 2") && !conf().contains("allow"), "{bad}");
+    }
+    alice.post(&settings, &[("php_version", "8.3"), ("blocked_ips", "203.0.113.7\r\n2001:DB8::/32, 203.0.113.7")]);
+    assert!(conf().contains("    client_max_body_size 32m;\n    deny 203.0.113.7;\n    deny 2001:db8::/32;\n"), "{}", conf());
+    assert!(alice.get(&format!("/domains/{id}")).text.contains("203.0.113.7\n2001:db8::/32</textarea>"));
+    // Saving the form with the field emptied lifts the block.
+    alice.post(&settings, &[("php_version", "8.3"), ("blocked_ips", "")]);
+    assert!(!conf().contains("deny 2"));
+}

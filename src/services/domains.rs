@@ -25,6 +25,8 @@ pub struct Domain {
     pub php_seconds: i64,
     pub php_display_errors: bool,
     pub error_pages: bool,
+    /// Addresses and networks the site turns away, space separated.
+    pub blocked_ips: String,
     /// Where visitors are sent instead of seeing the site's files; empty = nowhere.
     pub redirect_to: String,
     pub created_at: i64,
@@ -53,6 +55,7 @@ fn map(r: &Row) -> rusqlite::Result<Domain> {
         php_seconds: r.get("php_seconds")?,
         php_display_errors: r.get("php_display_errors")?,
         error_pages: r.get("error_pages")?,
+        blocked_ips: r.get("blocked_ips")?,
         redirect_to: r.get("redirect_to")?,
         created_at: r.get("created_at")?,
         owner: r.get("owner")?,
@@ -191,6 +194,7 @@ pub fn serialize(cx: Cx, d: &Domain) -> Res<Value> {
         "php_seconds": d.php_seconds,
         "php_display_errors": d.php_display_errors,
         "error_pages": d.error_pages,
+        "blocked_ips": d.blocked_ips.split_whitespace().collect::<Vec<_>>(),
         "redirect_to": (!d.redirect_to.is_empty()).then_some(&d.redirect_to),
         "docroot": docroot(&cx.app.cfg, &d.name)?.display().to_string(),
         "server_ip": cx.app.cfg.server_ip,
@@ -294,8 +298,30 @@ pub fn update(cx: Cx, actor: &Actor, id: i64, input: &Input) -> Res<Domain> {
     let seconds = pick("php_seconds", &crate::config::PHP_SECONDS, domain.php_seconds)?;
     let display_errors = if v::has(input, "php_display_errors") { v::boolean(input.get("php_display_errors"), "php_display_errors")? } else { domain.php_display_errors };
     let error_pages = if v::has(input, "error_pages") { v::boolean(input.get("error_pages"), "error_pages")? } else { domain.error_pages };
+    let blocked = if v::has(input, "blocked_ips") {
+        // A list, or text with one address per line (spaces and commas work too).
+        let text = match input.get("blocked_ips") {
+            Some(serde_json::Value::Array(a)) => a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" "),
+            other => v::s(other),
+        };
+        let mut ips: Vec<String> = vec![];
+        for part in text.split(|c: char| c.is_whitespace() || c == ',').filter(|p| !p.is_empty()) {
+            let Some(ip) = crate::provision::ip_or_net(part) else {
+                return invalid("Give the addresses to block as IP addresses or networks, like 203.0.113.7 or 203.0.113.0/24.");
+            };
+            if !ips.contains(&ip) {
+                ips.push(ip);
+            }
+        }
+        if ips.len() > crate::provision::MAX_BLOCKED_IPS {
+            return invalid("A site can block up to 50 addresses.");
+        }
+        ips.join(" ")
+    } else {
+        domain.blocked_ips.clone()
+    };
     let redirect = if v::has(input, "redirect_to") { redirect_target(cx, &domain, &v::s(input.get("redirect_to")))? } else { domain.redirect_to.clone() };
-    db::exec(cx.db, "UPDATE domains SET php_version = ?, ssl_enabled = ?, force_https = ?, upload_mb = ?, php_memory_mb = ?, redirect_to = ?, php_seconds = ?, php_display_errors = ?, error_pages = ? WHERE id = ?", params![php, ssl, force, upload, memory, redirect, seconds, display_errors, error_pages, domain.id])?;
+    db::exec(cx.db, "UPDATE domains SET php_version = ?, ssl_enabled = ?, force_https = ?, upload_mb = ?, php_memory_mb = ?, redirect_to = ?, php_seconds = ?, php_display_errors = ?, error_pages = ?, blocked_ips = ? WHERE id = ?", params![php, ssl, force, upload, memory, redirect, seconds, display_errors, error_pages, blocked, domain.id])?;
     sync_domain(cx, domain.id)?;
     audit(cx, actor, "domain.settings", Some(&format!("{} php={php} ssl={} force_https={} redirect={redirect}", domain.name, ssl as u8, force as u8)))?;
     domain_for(cx, &actor.user, id)

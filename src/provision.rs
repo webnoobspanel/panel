@@ -104,6 +104,9 @@ server {
     add_header Strict-Transport-Security "max-age=31536000" always;
 "#;
 
+/// How many addresses a site can block.
+pub const MAX_BLOCKED_IPS: usize = 50;
+
 pub struct Vhost<'a> {
     pub name: &'a str,
     pub php_version: &'a str,
@@ -117,10 +120,24 @@ pub struct Vhost<'a> {
     pub php_display_errors: bool,
     /// Serve 404.html and 50x.html from the web root for errors.
     pub error_pages: bool,
+    /// Addresses and networks to turn away, space separated; anything that is not one is left out.
+    pub blocked_ips: &'a str,
     /// More names for the same site; each also answers with "www.".
     pub aliases: &'a [String],
     /// Send visitors here instead of serving files: scheme, host and optional path, as services::domains checked it. Empty = off.
     pub redirect_to: &'a str,
+}
+
+/// An IP address or a network (CIDR) as nginx's "deny" takes it, normalised. None for anything else.
+pub fn ip_or_net(s: &str) -> Option<String> {
+    let (addr, prefix) = match s.split_once('/') {
+        Some((a, p)) => (a, Some(p)),
+        None => (s, None),
+    };
+    let ip: std::net::IpAddr = addr.parse().ok()?;
+    let Some(p) = prefix else { return Some(ip.to_string()) };
+    let n: u8 = p.parse().ok()?;
+    (p.bytes().all(|b| b.is_ascii_digit()) && n <= if ip.is_ipv4() { 32 } else { 128 }).then(|| format!("{ip}/{n}"))
 }
 
 /// The agent accepts exactly the lines this function can produce
@@ -156,26 +173,30 @@ pub fn nginx_config(cfg: &Config, d: &Vhost) -> Res<String> {
     if d.php_display_errors {
         php_extra.push_str("        fastcgi_param PHP_VALUE \"display_errors=1\";\n");
     }
-    let error_pages = if d.error_pages { "    error_page 404 /404.html;\n    error_page 500 502 503 504 /50x.html;\n" } else { "" };
+    let mut error_pages = String::from(if d.error_pages { "    error_page 404 /404.html;\n    error_page 500 502 503 504 /50x.html;\n" } else { "" });
+    // shortcut: a site that redirects its visitors elsewhere blocks nobody; add the lines to REDIRECT if that is ever wanted.
+    for ip in d.blocked_ips.split_whitespace().filter_map(ip_or_net).take(MAX_BLOCKED_IPS) {
+        error_pages.push_str(&format!("    deny {ip};\n"));
+    }
     let mut aliases = String::new();
     for alias in d.aliases {
         let alias = hostname(alias)?;
         aliases.push_str(&format!(" {alias} www.{alias}"));
     }
-    Ok(out.replace("@ERRORPAGES@", error_pages).replace("@PHPEXTRA@", &php_extra).replace("@TARGET@", d.redirect_to).replace("@ALIASES@", &aliases).replace("@NAME@", &name).replace("@ROOT@", &root).replace("@PHP@", php).replace("@UPLOAD@", &upload.to_string()).replace("@MEMORY@", &memory.to_string()))
+    Ok(out.replace("@ERRORPAGES@", &error_pages).replace("@PHPEXTRA@", &php_extra).replace("@TARGET@", d.redirect_to).replace("@ALIASES@", &aliases).replace("@NAME@", &name).replace("@ROOT@", &root).replace("@PHP@", php).replace("@UPLOAD@", &upload.to_string()).replace("@MEMORY@", &memory.to_string()))
 }
 
 pub fn sync_domain(cx: Cx, domain_id: i64) -> Res<()> {
     let row = db::one(
         cx.db,
-        "SELECT d.name, d.php_version, d.ssl_enabled, d.force_https, d.status, u.disabled, d.upload_mb, d.php_memory_mb, d.redirect_to, d.php_seconds, d.php_display_errors, d.error_pages FROM domains d JOIN users u ON u.id = d.user_id WHERE d.id = ?",
+        "SELECT d.name, d.php_version, d.ssl_enabled, d.force_https, d.status, u.disabled, d.upload_mb, d.php_memory_mb, d.redirect_to, d.php_seconds, d.php_display_errors, d.error_pages, d.blocked_ips FROM domains d JOIN users u ON u.id = d.user_id WHERE d.id = ?",
         [domain_id],
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, r.get::<_, bool>(3)?, r.get::<_, String>(4)?, r.get::<_, bool>(5)?, r.get::<_, i64>(6)?, r.get::<_, i64>(7)?, r.get::<_, String>(8)?, r.get::<_, i64>(9)?, r.get::<_, bool>(10)?, r.get::<_, bool>(11)?)),
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, r.get::<_, bool>(3)?, r.get::<_, String>(4)?, r.get::<_, bool>(5)?, r.get::<_, i64>(6)?, r.get::<_, i64>(7)?, r.get::<_, String>(8)?, r.get::<_, i64>(9)?, r.get::<_, bool>(10)?, r.get::<_, bool>(11)?, r.get::<_, String>(12)?)),
     )?;
-    let Some((name, php, ssl, force, status, owner_suspended, upload_mb, php_memory_mb, redirect_to, php_seconds, php_display_errors, error_pages)) = row else { return Ok(()) };
+    let Some((name, php, ssl, force, status, owner_suspended, upload_mb, php_memory_mb, redirect_to, php_seconds, php_display_errors, error_pages, blocked_ips)) = row else { return Ok(()) };
     // A suspended account takes all of its sites offline without touching each domain's own status.
     let aliases = db::all(cx.db, "SELECT name FROM domain_aliases WHERE domain_id = ? ORDER BY name", [domain_id], |r| r.get::<_, String>(0))?;
-    let vhost = Vhost { name: &name, php_version: &php, ssl_enabled: ssl, force_https: force, suspended: owner_suspended || status == "suspended", upload_mb, php_memory_mb, php_seconds, php_display_errors, error_pages, aliases: &aliases, redirect_to: &redirect_to };
+    let vhost = Vhost { name: &name, php_version: &php, ssl_enabled: ssl, force_https: force, suspended: owner_suspended || status == "suspended", upload_mb, php_memory_mb, php_seconds, php_display_errors, error_pages, blocked_ips: &blocked_ips, aliases: &aliases, redirect_to: &redirect_to };
     let conf = nginx_config(&cx.app.cfg, &vhost)?;
     let generated = &cx.app.cfg.generated_dir;
     write_atomic(&generated.join("nginx").join(format!("{}.conf", hostname(&name)?)), &conf)?;
