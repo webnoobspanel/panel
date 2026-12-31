@@ -483,7 +483,7 @@ func (a *Agent) vhostFile(name string) string {
 // template must be reviewed and added here before the agent will apply it.
 func validateVhost(name, root string, conf []byte) (php string, ssl bool, err error) {
 	n := regexp.QuoteMeta(name)
-	limitRe := regexp.MustCompile(`^(client_max_body_size (8|32|64|128|256)m;|fastcgi_param PHP_ADMIN_VALUE "memory_limit=(128|256|512|1024)M";)$`)
+	limitRe := regexp.MustCompile(`^(client_max_body_size (8|32|64|128|256)m;|fastcgi_param PHP_ADMIN_VALUE "memory_limit=(128|256|512|1024)M";|fastcgi_read_timeout (60|120|300)s;|fastcgi_param PHP_VALUE "display_errors=1";)$`)
 	phpRe := regexp.MustCompile(`^fastcgi_pass unix:/run/php/php([0-9]\.[0-9])-fpm-` + n + `\.sock;$`)
 	// A site that sends its visitors elsewhere: an address and nothing nginx would read as more.
 	redirectRe := regexp.MustCompile(`^location / \{ return 301 https?://([a-z0-9.-]+)(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?\$request_uri; \}$`)
@@ -963,6 +963,7 @@ func (a *Agent) ensureSiteUser(name string) (string, error) {
 var (
 	uploadRe = regexp.MustCompile(`(?m)^\s*client_max_body_size ([0-9]+)m;$`)
 	memoryRe = regexp.MustCompile(`(?m)^\s*fastcgi_param PHP_ADMIN_VALUE "memory_limit=([0-9]+)M";$`)
+	timeRe   = regexp.MustCompile(`(?m)^\s*fastcgi_read_timeout ([0-9]+)s;$`)
 )
 
 // poolLimits reads the site's limits from its (already validated) vhost, so
@@ -974,6 +975,10 @@ func poolLimits(conf []byte) string {
 	}
 	if m := memoryRe.FindSubmatch(conf); m != nil {
 		out += fmt.Sprintf("php_admin_value[memory_limit] = %sM\n", m[1])
+	}
+	// nginx waits this long for PHP, so PHP may work this long.
+	if m := timeRe.FindSubmatch(conf); m != nil {
+		out += fmt.Sprintf("php_admin_value[max_execution_time] = %s\n", m[1])
 	}
 	return out
 }

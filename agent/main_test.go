@@ -875,6 +875,15 @@ func TestPoolLimits(t *testing.T) {
 			t.Errorf("accepted %s", evil)
 		}
 	}
+	tuned := strings.Replace(string(golden(t, "plain.conf")), "memory_limit=256M\";\n", "memory_limit=256M\";\n        fastcgi_read_timeout 120s;\n        fastcgi_param PHP_VALUE \"display_errors=1\";\n", 1)
+	if _, _, err := validateVhost("example.com", root, []byte(tuned)); err != nil || !strings.Contains(poolLimits([]byte(tuned)), "php_admin_value[max_execution_time] = 120\n") {
+		t.Errorf("longer requests and error display: %v, %q", err, poolLimits([]byte(tuned)))
+	}
+	for _, evil := range []string{"fastcgi_read_timeout 99999s;", `fastcgi_param PHP_VALUE "auto_prepend_file=/etc/passwd";`, `fastcgi_param PHP_VALUE "display_errors=1 \n open_basedir=/";`} {
+		if _, _, err := validateVhost("example.com", root, []byte(strings.Replace(tuned, "fastcgi_read_timeout 120s;", evil, 1))); err == nil {
+			t.Errorf("accepted %s", evil)
+		}
+	}
 	if poolLimits([]byte("server {\n}\n")) != "" {
 		t.Error("invented limits for an old vhost")
 	}

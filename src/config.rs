@@ -15,6 +15,8 @@ pub const DEFAULT_PHP: &str = "8.4";
 /// Largest upload a site accepts, and PHP's memory limit, in MB. The agent accepts exactly these (agent/main.go).
 pub const UPLOAD_MB: [i64; 5] = [8, 32, 64, 128, 256];
 pub const PHP_MEMORY_MB: [i64; 4] = [128, 256, 512, 1024];
+/// How long a PHP request may run, in seconds. 30 is PHP's own default and leaves the vhost as it was.
+pub const PHP_SECONDS: [i64; 4] = [30, 60, 120, 300];
 
 pub struct Config {
     pub host: String,

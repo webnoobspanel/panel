@@ -221,6 +221,11 @@ if [ -f /panel ]; then
   check "panel: the customer's own certificate is served"                   'served | grep -q Own-CA && [ "$(api GET /domains/$ID/certificate | jq -r .data.installed)" = true ] && [ ! -e /etc/letsencrypt/renewal/$D.conf ] && [ "$(stat -c %a /etc/letsencrypt/live/$D/privkey.pem)" = 600 ]'
   api DELETE /domains/$ID/certificate >/dev/null; agent
   check "panel: removing it brings the Let's Encrypt certificate back"      '! served | grep -q Own-CA && [ -e /etc/letsencrypt/renewal/$D.conf ] && [ "$(api GET /domains/$ID/certificate | jq -r .data.installed)" = false ] && [ "$(curl -sk --resolve $D:443:127.0.0.1 https://$D/)" = "from-panel $W" ]'
+  api PUT /domains/$ID/files/content '{"path":"ini.php","create":true,"contents":"<?php echo ini_get(\"max_execution_time\"), \" \", ini_get(\"display_errors\"); echo $undefined;"}' >/dev/null
+  api PATCH /domains/$ID '{"php_seconds":120,"php_display_errors":true}' >/dev/null; agent
+  check "panel: PHP run time and error display follow the site's settings"  'curl -sk --resolve $D:443:127.0.0.1 https://$D/ini.php | grep -q "^120 1" && curl -sk --resolve $D:443:127.0.0.1 https://$D/ini.php | grep -q "Undefined variable"'
+  api PATCH /domains/$ID '{"php_seconds":30,"php_display_errors":false}' >/dev/null; agent
+  check "panel: and are back to PHP's defaults when turned off"             '[ "$(curl -sk --resolve $D:443:127.0.0.1 https://$D/ini.php)" = "30 " ]'
   api PATCH /domains/$ID '{"redirect_to":"https://example.org/new/"}' >/dev/null; agent
   check "panel: a redirected site sends visitors on with their path"        '[ "$(curl -sk -o /dev/null -w "%{http_code} %{redirect_url}" --resolve $D:443:127.0.0.1 "https://$D/a/b?c=1")" = "301 https://example.org/new/a/b?c=1" ]'
   api PATCH /domains/$ID '{"redirect_to":""}' >/dev/null; agent

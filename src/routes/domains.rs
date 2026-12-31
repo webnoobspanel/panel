@@ -379,6 +379,10 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
             <label>PHP memory limit
               <select name="php_memory_mb">{}</select>
             </label>
+            <label>Longest PHP request
+              <select name="php_seconds">{}</select>
+            </label>
+            <label class="check"><input type="checkbox" name="php_display_errors"{}> Show PHP errors to visitors (only while you are looking for a fault)</label>
             <label class="check"><input type="checkbox" name="ssl_enabled"{}> Serve over HTTPS (Let’s Encrypt)</label>
             <label class="check"><input type="checkbox" name="force_https"{}> Redirect all HTTP traffic to HTTPS</label>
             <label>Send visitors to another address
@@ -417,6 +421,8 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
         php_options(&domain.php_version),
         mb_options(&crate::config::UPLOAD_MB, domain.upload_mb),
         mb_options(&crate::config::PHP_MEMORY_MB, domain.php_memory_mb),
+        crate::config::PHP_SECONDS.iter().map(|n| html!(r#"<option value="{}"{}>{} s</option>"#, n, on(*n == domain.php_seconds, " selected"), n)).collect::<Vec<Html>>(),
+        on(domain.php_display_errors, " checked"),
         on(domain.ssl_enabled, " checked"),
         on(domain.force_https, " checked"),
         domain.redirect_to,
@@ -494,7 +500,7 @@ pub fn register(r: &mut Routes) {
         let mut input = Input::new();
         input.insert("php_version".into(), json!(rq.f("php_version")));
         // Left out of the form means unchanged.
-        for key in ["upload_mb", "php_memory_mb"] {
+        for key in ["upload_mb", "php_memory_mb", "php_seconds"] {
             if !rq.f(key).is_empty() {
                 input.insert(key.into(), json!(rq.f(key)));
             }
@@ -502,6 +508,7 @@ pub fn register(r: &mut Routes) {
         input.insert("ssl_enabled".into(), json!(rq.f("ssl_enabled") == "on"));
         input.insert("force_https".into(), json!(rq.f("force_https") == "on"));
         input.insert("redirect_to".into(), json!(rq.f("redirect_to")));
+        input.insert("php_display_errors".into(), json!(rq.f("php_display_errors") == "on"));
         domains::update(rq.cx, &rq.actor(), rq.id("id"), &input)?;
         rq.set_flash("ok", "Settings saved. The config agent picks the change up within a minute.")?;
         Ok(Resp::redirect(&format!("/domains/{}", rq.id("id"))))

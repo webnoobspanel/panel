@@ -72,7 +72,7 @@ const LOCATIONS: &str = r#"
         include fastcgi_params;
         fastcgi_param SCRIPT_FILENAME $realpath_root$fastcgi_script_name;
         fastcgi_param PHP_ADMIN_VALUE "memory_limit=@MEMORY@M";
-        fastcgi_pass unix:/run/php/php@PHP@-fpm-@NAME@.sock;
+@PHPEXTRA@        fastcgi_pass unix:/run/php/php@PHP@-fpm-@NAME@.sock;
     }
 }
 "#;
@@ -112,6 +112,9 @@ pub struct Vhost<'a> {
     pub suspended: bool,
     pub upload_mb: i64,
     pub php_memory_mb: i64,
+    /// Longest PHP request in seconds; 30 adds nothing to the vhost.
+    pub php_seconds: i64,
+    pub php_display_errors: bool,
     /// More names for the same site; each also answers with "www.".
     pub aliases: &'a [String],
     /// Send visitors here instead of serving files: scheme, host and optional path, as services::domains checked it. Empty = off.
@@ -143,25 +146,33 @@ pub fn nginx_config(cfg: &Config, d: &Vhost) -> Res<String> {
     }
     let upload = if UPLOAD_MB.contains(&d.upload_mb) { d.upload_mb } else { 32 };
     let memory = if PHP_MEMORY_MB.contains(&d.php_memory_mb) { d.php_memory_mb } else { 256 };
+    // Only present when they differ from PHP's defaults, so vhosts of sites that never touched them stay as they were.
+    let mut php_extra = String::new();
+    if d.php_seconds != 30 && crate::config::PHP_SECONDS.contains(&d.php_seconds) {
+        php_extra.push_str(&format!("        fastcgi_read_timeout {}s;\n", d.php_seconds));
+    }
+    if d.php_display_errors {
+        php_extra.push_str("        fastcgi_param PHP_VALUE \"display_errors=1\";\n");
+    }
     let mut aliases = String::new();
     for alias in d.aliases {
         let alias = hostname(alias)?;
         aliases.push_str(&format!(" {alias} www.{alias}"));
     }
-    Ok(out.replace("@TARGET@", d.redirect_to).replace("@ALIASES@", &aliases).replace("@NAME@", &name).replace("@ROOT@", &root).replace("@PHP@", php).replace("@UPLOAD@", &upload.to_string()).replace("@MEMORY@", &memory.to_string()))
+    Ok(out.replace("@PHPEXTRA@", &php_extra).replace("@TARGET@", d.redirect_to).replace("@ALIASES@", &aliases).replace("@NAME@", &name).replace("@ROOT@", &root).replace("@PHP@", php).replace("@UPLOAD@", &upload.to_string()).replace("@MEMORY@", &memory.to_string()))
 }
 
 pub fn sync_domain(cx: Cx, domain_id: i64) -> Res<()> {
     let row = db::one(
         cx.db,
-        "SELECT d.name, d.php_version, d.ssl_enabled, d.force_https, d.status, u.disabled, d.upload_mb, d.php_memory_mb, d.redirect_to FROM domains d JOIN users u ON u.id = d.user_id WHERE d.id = ?",
+        "SELECT d.name, d.php_version, d.ssl_enabled, d.force_https, d.status, u.disabled, d.upload_mb, d.php_memory_mb, d.redirect_to, d.php_seconds, d.php_display_errors FROM domains d JOIN users u ON u.id = d.user_id WHERE d.id = ?",
         [domain_id],
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, r.get::<_, bool>(3)?, r.get::<_, String>(4)?, r.get::<_, bool>(5)?, r.get::<_, i64>(6)?, r.get::<_, i64>(7)?, r.get::<_, String>(8)?)),
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, r.get::<_, bool>(3)?, r.get::<_, String>(4)?, r.get::<_, bool>(5)?, r.get::<_, i64>(6)?, r.get::<_, i64>(7)?, r.get::<_, String>(8)?, r.get::<_, i64>(9)?, r.get::<_, bool>(10)?)),
     )?;
-    let Some((name, php, ssl, force, status, owner_suspended, upload_mb, php_memory_mb, redirect_to)) = row else { return Ok(()) };
+    let Some((name, php, ssl, force, status, owner_suspended, upload_mb, php_memory_mb, redirect_to, php_seconds, php_display_errors)) = row else { return Ok(()) };
     // A suspended account takes all of its sites offline without touching each domain's own status.
     let aliases = db::all(cx.db, "SELECT name FROM domain_aliases WHERE domain_id = ? ORDER BY name", [domain_id], |r| r.get::<_, String>(0))?;
-    let vhost = Vhost { name: &name, php_version: &php, ssl_enabled: ssl, force_https: force, suspended: owner_suspended || status == "suspended", upload_mb, php_memory_mb, aliases: &aliases, redirect_to: &redirect_to };
+    let vhost = Vhost { name: &name, php_version: &php, ssl_enabled: ssl, force_https: force, suspended: owner_suspended || status == "suspended", upload_mb, php_memory_mb, php_seconds, php_display_errors, aliases: &aliases, redirect_to: &redirect_to };
     let conf = nginx_config(&cx.app.cfg, &vhost)?;
     let generated = &cx.app.cfg.generated_dir;
     write_atomic(&generated.join("nginx").join(format!("{}.conf", hostname(&name)?)), &conf)?;

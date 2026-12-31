@@ -22,6 +22,8 @@ pub struct Domain {
     pub sftp_enabled: bool,
     pub upload_mb: i64,
     pub php_memory_mb: i64,
+    pub php_seconds: i64,
+    pub php_display_errors: bool,
     /// Where visitors are sent instead of seeing the site's files; empty = nowhere.
     pub redirect_to: String,
     pub created_at: i64,
@@ -47,6 +49,8 @@ fn map(r: &Row) -> rusqlite::Result<Domain> {
         sftp_enabled: r.get("sftp_enabled")?,
         upload_mb: r.get("upload_mb")?,
         php_memory_mb: r.get("php_memory_mb")?,
+        php_seconds: r.get("php_seconds")?,
+        php_display_errors: r.get("php_display_errors")?,
         redirect_to: r.get("redirect_to")?,
         created_at: r.get("created_at")?,
         owner: r.get("owner")?,
@@ -182,6 +186,8 @@ pub fn serialize(cx: Cx, d: &Domain) -> Res<Value> {
         "status": d.status,
         "upload_mb": d.upload_mb,
         "php_memory_mb": d.php_memory_mb,
+        "php_seconds": d.php_seconds,
+        "php_display_errors": d.php_display_errors,
         "redirect_to": (!d.redirect_to.is_empty()).then_some(&d.redirect_to),
         "docroot": docroot(&cx.app.cfg, &d.name)?.display().to_string(),
         "server_ip": cx.app.cfg.server_ip,
@@ -282,8 +288,10 @@ pub fn update(cx: Cx, actor: &Actor, id: i64, input: &Input) -> Res<Domain> {
     };
     let upload = pick("upload_mb", &crate::config::UPLOAD_MB, domain.upload_mb)?;
     let memory = pick("php_memory_mb", &crate::config::PHP_MEMORY_MB, domain.php_memory_mb)?;
+    let seconds = pick("php_seconds", &crate::config::PHP_SECONDS, domain.php_seconds)?;
+    let display_errors = if v::has(input, "php_display_errors") { v::boolean(input.get("php_display_errors"), "php_display_errors")? } else { domain.php_display_errors };
     let redirect = if v::has(input, "redirect_to") { redirect_target(cx, &domain, &v::s(input.get("redirect_to")))? } else { domain.redirect_to.clone() };
-    db::exec(cx.db, "UPDATE domains SET php_version = ?, ssl_enabled = ?, force_https = ?, upload_mb = ?, php_memory_mb = ?, redirect_to = ? WHERE id = ?", params![php, ssl, force, upload, memory, redirect, domain.id])?;
+    db::exec(cx.db, "UPDATE domains SET php_version = ?, ssl_enabled = ?, force_https = ?, upload_mb = ?, php_memory_mb = ?, redirect_to = ?, php_seconds = ?, php_display_errors = ? WHERE id = ?", params![php, ssl, force, upload, memory, redirect, seconds, display_errors, domain.id])?;
     sync_domain(cx, domain.id)?;
     audit(cx, actor, "domain.settings", Some(&format!("{} php={php} ssl={} force_https={} redirect={redirect}", domain.name, ssl as u8, force as u8)))?;
     domain_for(cx, &actor.user, id)

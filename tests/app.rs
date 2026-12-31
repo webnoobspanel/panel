@@ -1118,3 +1118,22 @@ fn a_site_can_send_its_visitors_to_another_address() {
     alice.post(&settings, &[("php_version", "8.3"), ("redirect_to", "")]);
     assert!(conf().contains("fastcgi_pass") && !conf().contains("return 301"));
 }
+
+#[test]
+fn php_run_time_and_error_display_are_per_site_settings() {
+    let site = site();
+    let id = with_alice_domain(&site);
+    let mut alice = site.login("alice");
+    let settings = format!("/domains/{id}/settings");
+    let conf = || fs::read_to_string(site.dir.join("generated/nginx/alice-shop.com.conf")).unwrap();
+    assert!(!conf().contains("fastcgi_read_timeout") && !conf().contains("display_errors"));
+    alice.post(&settings, &[("php_version", "8.3"), ("php_seconds", "45")]);
+    assert_eq!(site.count("SELECT php_seconds FROM domains"), 30, "only the offered choices");
+    alice.post(&settings, &[("php_version", "8.3"), ("php_seconds", "300"), ("php_display_errors", "on")]);
+    assert!(conf().contains("fastcgi_read_timeout 300s;") && conf().contains(r#"fastcgi_param PHP_VALUE "display_errors=1";"#), "{}", conf());
+    let page = alice.get(&format!("/domains/{id}")).text;
+    assert!(page.contains(r#"<option value="300" selected>"#) && page.contains(r#"name="php_display_errors" checked"#));
+    // Unticking the box turns it off again; the run time stays.
+    alice.post(&settings, &[("php_version", "8.3")]);
+    assert!(conf().contains("fastcgi_read_timeout 300s;") && !conf().contains("display_errors"));
+}
