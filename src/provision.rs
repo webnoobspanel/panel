@@ -265,6 +265,14 @@ pub fn write_protect_job(cx: Cx, domain: &str, path: &str, login: Option<(&str, 
     write_job(cx, "protect", &format!("{action}-{name}"), job)
 }
 
+/// Install the customer's own certificate (chain, private key), or with None go back to Let's Encrypt.
+pub fn write_cert_job(cx: Cx, domain: &str, pair: Option<(&str, &str)>) -> Res<()> {
+    let name = hostname(domain)?;
+    let action = if pair.is_some() { "set" } else { "delete" };
+    let job = json!({ "action": action, "domain": name, "cert": pair.map(|p| p.0), "key": seal(cx, pair.map(|p| p.1)), "at": iso(now()) });
+    write_job(cx, "certs", &format!("{action}-{name}"), job)
+}
+
 /// Install WordPress into the (empty) site, on the database a "create" job of the same moment makes.
 #[allow(clippy::too_many_arguments)]
 pub fn write_wordpress_job(cx: Cx, domain: &str, title: &str, admin_user: &str, admin_email: &str, admin_password: &str, db_name: &str, db_user: &str, db_password: &str) -> Res<()> {

@@ -5,7 +5,7 @@ use crate::html::{on, Html};
 use crate::http::Resp;
 use crate::provision::docroot;
 use crate::services::domains::{self, Domain};
-use crate::services::{aliases, apps, protect};
+use crate::services::{aliases, apps, certs, protect};
 use crate::session::User;
 use crate::sys::format_date;
 use crate::validate::Input;
@@ -284,8 +284,59 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
             csrf_field(rq)
         )
     });
+    let cert = certs::status(rq.cx, &domain);
+    let cert_state = cert.as_ref().map(|c| {
+        html!(
+            "{}{}",
+            c.installed.then(|| {
+                html!(
+                    r#"<dl class="facts">
+          <dt>Names</dt><dd class="mono" translate="no">{}</dd>
+          <dt>Issued by</dt><dd translate="no">{}</dd>
+          <dt>Runs out</dt><dd class="mono">{}</dd>
+        </dl>
+        <p class="hint">Nothing renews this certificate. Install the new one here before that day.</p>"#,
+                    c.names.join(", "),
+                    c.issuer,
+                    c.expires
+                )
+            }),
+            (!c.error.is_empty()).then(|| html!(r#"<p><em class="pill red">failed</em> <span translate="no">{}</span></p>"#, c.error))
+        )
+    });
+    let cert_form = (!locked).then(|| {
+        html!(
+            r#"<form method="post" action="{}/certificate" class="form">
+          {}
+          <label>Certificate <textarea name="certificate" required rows="6" class="mono" spellcheck="false" placeholder="-----BEGIN CERTIFICATE-----"></textarea></label>
+          <label>Private key <textarea name="private_key" required rows="6" class="mono" spellcheck="false" autocomplete="off" placeholder="-----BEGIN PRIVATE KEY-----"></textarea></label>
+          <div class="actions"><button class="button primary" type="submit">Install certificate</button></div>
+        </form>
+        {}"#,
+            base,
+            csrf_field(rq),
+            cert.as_ref().is_some_and(|c| c.installed).then(|| post_button(
+                rq,
+                &format!("{base}/certificate/delete"),
+                "Remove my certificate",
+                Btn { cls: "danger", confirm: "Remove your certificate? A site served over HTTPS gets one from Let’s Encrypt instead.", ..Btn::default() }
+            ))
+        )
+    });
+    let cert_card = html!(
+        r#"<section class="card" id="certificate">
+        <div class="card-head"><h2>Your own certificate</h2>{}</div>
+        <p class="muted">Sites served over HTTPS get a free certificate from Let’s Encrypt by themselves. Bring your own only if you need a particular one. Paste the certificate with its intermediate certificates below it, and the private key without a password. The key is stored on the server only.</p>
+        {}
+        {}
+      </section>"#,
+        cert.as_ref().is_some_and(|c| c.installed).then(|| html!(r#"<em class="pill lime">installed</em>"#)),
+        cert_state,
+        cert_form
+    );
+
     let sftp = html!(
-        r#"{}{}{}
+        r#"{}{}{}{}
       <section class="card" id="protected">
         <div class="card-head"><h2>Password-protected folders</h2></div>
         <p class="muted">Visitors must sign in before they see anything in the folder. Protecting a folder again replaces its login.</p>
@@ -294,6 +345,7 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
       </section>"#,
         wp_card,
         alias_card,
+        cert_card,
         sftp,
         folder_rows,
         folder_form
@@ -521,6 +573,18 @@ pub fn register(r: &mut Routes) {
         aliases::remove(rq.cx, &rq.actor(), rq.id("id"), rq.id("aliasId"))?;
         rq.set_flash("ok", "Name removed.")?;
         Ok(Resp::redirect(&format!("/domains/{}#aliases", rq.id("id"))))
+    });
+
+    post(r, "/domains/:id/certificate", |rq| {
+        let domain = certs::install(rq.cx, &rq.actor(), rq.id("id"), &rq.form)?;
+        rq.set_flash("ok", "The server checks your certificate now. Reload this page in a few seconds to see the result.")?;
+        Ok(Resp::redirect(&format!("/domains/{}#certificate", domain.id)))
+    });
+
+    post(r, "/domains/:id/certificate/delete", |rq| {
+        let domain = certs::remove(rq.cx, &rq.actor(), rq.id("id"))?;
+        rq.set_flash("ok", "Your certificate is being removed.")?;
+        Ok(Resp::redirect(&format!("/domains/{}#certificate", domain.id)))
     });
 
     post(r, "/domains/:id/protected", |rq| {

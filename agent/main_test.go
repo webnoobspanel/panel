@@ -1,9 +1,12 @@
 package main
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
@@ -1142,5 +1145,122 @@ func TestCountVisits(t *testing.T) {
 	s = read()
 	if len(s.Days) != 30 || s.Days["2026-12-30"] != nil || s.Days["2027-01-31"] == nil || s.Days["2027-01-31"].Hits != 1 {
 		t.Fatalf("after rotation: %d days", len(s.Days))
+	}
+}
+
+// seal does what the panel's encryptSecret does, with PANEL_SECRET=test.
+func seal(plain string) string {
+	sum := sha256.Sum256([]byte("test"))
+	block, _ := aes.NewCipher(sum[:])
+	gcm, _ := cipher.NewGCM(block)
+	nonce := make([]byte, gcm.NonceSize())
+	rand.Read(nonce)
+	out := gcm.Seal(nil, nonce, []byte(plain), nil)
+	ct, tag := out[:len(out)-gcm.Overhead()], out[len(out)-gcm.Overhead():]
+	e := base64.RawURLEncoding.EncodeToString
+	return "v1." + e(nonce) + "." + e(tag) + "." + e(ct)
+}
+
+func TestOwnCertificate(t *testing.T) {
+	fail := map[string]error{}
+	a, calls := setup(t, fail)
+	a.bad = map[string]string{}
+	put(t, filepath.Join(a.Generated, "nginx", "example.com.conf"), golden(t, "ssl.conf"))
+	make := func(names []string, notAfter time.Time) (string, string) {
+		key, _ := rsa.GenerateKey(rand.Reader, 2048)
+		tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: names, NotBefore: time.Now().Add(-time.Hour), NotAfter: notAfter}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	}
+	n := 0
+	job := func(body map[string]any) string {
+		n++
+		raw, _ := json.Marshal(body)
+		f := filepath.Join(a.Generated, "certs", strconv.Itoa(n)+".json")
+		put(t, f, raw)
+		a.jobs("certs", a.certJob)
+		return f
+	}
+	status := func() map[string]any {
+		var s map[string]any
+		raw, _ := os.ReadFile(filepath.Join(a.StatusDir, "certs", "example.com.json"))
+		json.Unmarshal(raw, &s)
+		return s
+	}
+	fullchain, privkey, mark, renewal := a.certFiles("example.com")
+	year := time.Now().Add(365 * 24 * time.Hour)
+	good, goodKey := make([]string{"example.com", "www.example.com"}, year)
+	other, otherKey := make([]string{"evil.example"}, year)
+	old, oldKey := make([]string{"example.com"}, time.Now().Add(-time.Minute))
+
+	// Refused: another site's name, a key that is not the certificate's, an expired one, a site that does not exist.
+	for _, bad := range []map[string]any{
+		{"action": "set", "domain": "example.com", "cert": other, "key": seal(otherKey)},
+		{"action": "set", "domain": "example.com", "cert": good, "key": seal(otherKey)},
+		{"action": "set", "domain": "example.com", "cert": old, "key": seal(oldKey)},
+		{"action": "set", "domain": "example.com", "cert": good + "junk", "key": goodKey},
+		{"action": "set", "domain": "ghost.com", "cert": good, "key": seal(goodKey)},
+	} {
+		if f := job(bad); !exists(f+".failed") || exists(fullchain) {
+			t.Fatalf("accepted %v", bad["cert"] == good)
+		}
+	}
+	if s := status(); s["error"] == nil || s["state"] != nil {
+		t.Fatalf("status after refusals: %v", s)
+	}
+
+	// Certbot had the site: its files are replaced and it stops renewing.
+	put(t, fullchain, []byte("certbot's"))
+	put(t, privkey, []byte("certbot's"))
+	put(t, renewal, []byte("renew"))
+	// nginx does not like the result: everything is as before.
+	fail["nginx -t"] = errors.New("exit status 1")
+	job(map[string]any{"action": "set", "domain": "example.com", "cert": good, "key": seal(goodKey)})
+	if got, _ := os.ReadFile(fullchain); string(got) != "certbot's" || !exists(renewal) || exists(mark) {
+		t.Fatalf("not rolled back: %q", got)
+	}
+	delete(fail, "nginx -t")
+	f := job(map[string]any{"action": "set", "domain": "example.com", "cert": good + "\nnot a certificate\n", "key": seal(goodKey)})
+	chain, _ := os.ReadFile(fullchain)
+	key, _ := os.ReadFile(privkey)
+	if exists(f) || exists(f+".failed") || string(chain) != good || !strings.HasPrefix(string(key), "-----BEGIN PRIVATE KEY-----") || exists(renewal) || !exists(mark) {
+		t.Fatalf("not installed: %q", chain)
+	}
+	if _, err := tls.X509KeyPair(chain, key); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := os.Stat(privkey); runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
+		t.Errorf("key is %v", st.Mode().Perm())
+	}
+	if s := status(); s["state"] != "installed" || s["error"] != nil || fmt.Sprint(s["names"]) != "[example.com www.example.com]" || !ran(calls, "systemctl reload nginx") {
+		t.Fatalf("status %v, ran %q", s, *calls)
+	}
+
+	// Going back to Let's Encrypt: if certbot fails the customer's certificate stays.
+	fail["certbot"] = errors.New("exit status 1")
+	job(map[string]any{"action": "delete", "domain": "example.com"})
+	if got, _ := os.ReadFile(fullchain); string(got) != good || !exists(mark) || status()["state"] != "installed" || status()["error"] == nil {
+		t.Fatalf("certificate lost on a failed switch: %v", status())
+	}
+	delete(fail, "certbot")
+	*calls = nil
+	job(map[string]any{"action": "delete", "domain": "example.com"})
+	if exists(mark) || exists(privkey) || status() != nil || !ran(calls, "certbot certonly") {
+		t.Fatalf("not removed; ran %q", *calls)
+	}
+
+	// A removed site takes the customer's certificate with it, but not one the admin installed by hand.
+	job(map[string]any{"action": "set", "domain": "example.com", "cert": good, "key": seal(goodKey)})
+	put(t, filepath.Join(a.LEDir, "live", "admin.example", "privkey.pem"), []byte("admin's"))
+	for _, name := range []string{"example.com", "admin.example"} {
+		put(t, filepath.Join(a.Generated, "removed", name+".json"), []byte(`{"domain":"`+name+`"}`))
+	}
+	os.Remove(filepath.Join(a.Generated, "nginx", "example.com.conf"))
+	a.removed()
+	if exists(privkey) || status() != nil || !exists(filepath.Join(a.LEDir, "live", "admin.example", "privkey.pem")) {
+		t.Error("removal of the site left the key, or took the admin's")
 	}
 }

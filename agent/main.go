@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
@@ -110,6 +111,7 @@ func (a *Agent) Pass() {
 	a.jobs("sftp", a.sftpJob)
 	a.jobs("protect", a.protectJob)
 	a.jobs("apps", a.appJob)
+	a.jobs("certs", a.certJob)
 	a.removed()
 	a.syncProtect()
 	a.pluginJobs()
@@ -613,6 +615,190 @@ func (a *Agent) syncNginx() {
 	}
 }
 
+// ownCertMark lies next to a certificate the customer brought through the
+// panel. Certbot's certificates have a renewal file instead; one with neither
+// was put there by the admin and is left alone.
+const ownCertMark = "webnoobs-own"
+
+// keep remembers files (or symlinks, as certbot makes them) and returns a
+// function that puts them back as they were.
+func keep(files ...string) func() {
+	type was struct {
+		link string
+		data []byte
+		mode os.FileMode
+		kind int // 0 missing, 1 symlink, 2 file
+	}
+	old := make([]was, len(files))
+	for i, f := range files {
+		if st, err := os.Lstat(f); err != nil {
+			continue
+		} else if st.Mode()&os.ModeSymlink != 0 {
+			link, _ := os.Readlink(f)
+			old[i] = was{link: link, kind: 1}
+		} else {
+			data, _ := os.ReadFile(f)
+			old[i] = was{data: data, mode: st.Mode().Perm(), kind: 2}
+		}
+	}
+	return func() {
+		for i, f := range files {
+			os.Remove(f)
+			switch old[i].kind {
+			case 1:
+				os.Symlink(old[i].link, f)
+			case 2:
+				writeAtomic(f, old[i].data, old[i].mode)
+			}
+		}
+	}
+}
+
+// certJob installs a certificate the customer brought for their site, or
+// removes it again so the site goes back to Let's Encrypt. What the panel
+// shows comes from status/certs/<domain>.json.
+// shortcut: nothing renews such a certificate or warns before it runs out; the panel shows the date.
+func (a *Agent) certJob(raw []byte) error {
+	var job struct {
+		Action, Domain, Cert string
+		Key                  *string
+	}
+	if err := json.Unmarshal(raw, &job); err != nil {
+		return err
+	}
+	if !validHostname(job.Domain) || !exists(filepath.Join(a.Generated, "nginx", job.Domain+".conf")) {
+		return errors.New("no such site")
+	}
+	var report map[string]any
+	var err error
+	switch job.Action {
+	case "set":
+		report, err = a.installCert(job.Domain, job.Cert, job.Key)
+	case "delete":
+		err = a.dropCert(job.Domain)
+	default:
+		return fmt.Errorf("unknown action %q", job.Action)
+	}
+	statusFile := filepath.Join(a.StatusDir, "certs", job.Domain+".json")
+	if err != nil {
+		// What is installed stays installed, so keep saying so next to the error.
+		report = map[string]any{}
+		if old, rerr := os.ReadFile(statusFile); rerr == nil {
+			json.Unmarshal(old, &report)
+		}
+		report["error"] = err.Error()
+	}
+	if report == nil {
+		os.Remove(statusFile)
+		return nil
+	}
+	report["at"] = time.Now().UTC().Format(time.RFC3339)
+	out, _ := json.Marshal(report)
+	if werr := writeAtomic(statusFile, out, 0o644); werr != nil {
+		log.Printf("certs: %v", werr)
+	}
+	if err == nil {
+		a.hook("cert-installed", map[string]any{"domain": job.Domain})
+	}
+	return err
+}
+
+func (a *Agent) certFiles(name string) (fullchain, privkey, mark, renewal string) {
+	live := filepath.Join(a.LEDir, "live", name)
+	return filepath.Join(live, "fullchain.pem"), filepath.Join(live, "privkey.pem"), filepath.Join(live, ownCertMark), filepath.Join(a.LEDir, "renewal", name+".conf")
+}
+
+func (a *Agent) installCert(name, certPEM string, sealedKey *string) (map[string]any, error) {
+	if sealedKey == nil || len(certPEM) > 64<<10 {
+		return nil, errors.New("bad job")
+	}
+	keyPEM, err := a.open(*sealedKey)
+	if err != nil {
+		return nil, err
+	}
+	pair, err := tls.X509KeyPair([]byte(certPEM), []byte(keyPEM))
+	if err != nil {
+		return nil, fmt.Errorf("certificate and key cannot be read or do not belong together: %v", err)
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		return nil, err
+	}
+	if err := leaf.VerifyHostname(name); err != nil {
+		return nil, fmt.Errorf("the certificate is not for %s", name)
+	}
+	if now := time.Now(); now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
+		return nil, fmt.Errorf("the certificate is only valid from %s to %s", leaf.NotBefore.Format("2006-01-02"), leaf.NotAfter.Format("2006-01-02"))
+	}
+	if len(pair.Certificate) > 8 {
+		return nil, errors.New("more than 8 certificates in the chain")
+	}
+	// Written out again from what was parsed: nothing but certificates and one key reaches the files nginx reads.
+	var chain bytes.Buffer
+	for _, der := range pair.Certificate {
+		pem.Encode(&chain, &pem.Block{Type: "CERTIFICATE", Bytes: der})
+	}
+	keyDER, err := x509.MarshalPKCS8PrivateKey(pair.PrivateKey)
+	if err != nil {
+		return nil, err
+	}
+	fullchain, privkey, mark, renewal := a.certFiles(name)
+	undo := keep(fullchain, privkey, mark, renewal)
+	os.Remove(fullchain) // certbot's are symlinks; write files of our own instead of through them
+	os.Remove(privkey)
+	err = writeAtomic(privkey, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600)
+	if err == nil {
+		err = writeAtomic(fullchain, chain.Bytes(), 0o644)
+	}
+	if err == nil {
+		err = writeAtomic(mark, nil, 0o644)
+	}
+	if err == nil {
+		os.Remove(renewal) // certbot must not renew over it
+		_, err = run("", "nginx", "-t")
+	}
+	if err != nil {
+		undo()
+		// The customer reads this message; what nginx printed may name other sites.
+		log.Printf("certs: %s: %v", name, err)
+		return nil, errors.New("the server could not install the certificate; its log has the reason")
+	}
+	if _, err := run("", "systemctl", "reload", "nginx"); err != nil {
+		log.Printf("certs: %v", err)
+	}
+	return map[string]any{"state": "installed", "names": leaf.DNSNames, "not_after": leaf.NotAfter.UTC().Format(time.RFC3339), "issuer": leaf.Issuer.CommonName}, nil
+}
+
+// dropCert removes the customer's certificate. A site served over HTTPS gets
+// one from Let's Encrypt in the same step; if that fails theirs stays.
+func (a *Agent) dropCert(name string) error {
+	fullchain, privkey, mark, renewal := a.certFiles(name)
+	if !exists(mark) {
+		return nil
+	}
+	undo := keep(fullchain, privkey, mark)
+	for _, f := range []string{fullchain, privkey, mark} {
+		os.Remove(f)
+	}
+	conf, err := readInput(filepath.Join(a.Generated, "nginx", name+".conf"))
+	if err == nil {
+		if _, ssl, verr := validateVhost(name, a.docroot(name), conf); verr == nil && ssl {
+			err = a.applyVhost(name, conf)
+		}
+	}
+	if err != nil {
+		if !exists(renewal) {
+			undo()
+		}
+		log.Printf("certs: %s: %v", name, err)
+		return errors.New("Let's Encrypt gave no certificate, so yours stays; the server's log has the reason")
+	}
+	if _, err := run("", "systemctl", "reload", "nginx"); err != nil {
+		log.Printf("certs: %v", err)
+	}
+	return nil
+}
+
 func (a *Agent) statusFile(name string) string { return filepath.Join(a.StatusDir, name+".json") }
 
 // report tells the panel what became of a vhost, so people see "live" or the
@@ -1096,6 +1282,11 @@ func (a *Agent) removed() {
 		os.Remove(filepath.Join(a.StatusDir, "logs", name+".stats.json"))
 		os.RemoveAll(filepath.Join(a.ProtectDir, name))
 		os.Remove(filepath.Join(a.StatusDir, "apps", name+".json"))
+		// The next owner of the name must not be served with a key the last one holds.
+		if live := filepath.Join(a.LEDir, "live", name); exists(filepath.Join(live, ownCertMark)) {
+			os.RemoveAll(live)
+		}
+		os.Remove(filepath.Join(a.StatusDir, "certs", name+".json"))
 		run("", "userdel", siteUser(name)) // fails if the site never had an account; nothing to do then
 		os.Remove(m)
 		delete(a.bad, m)
@@ -1834,7 +2025,7 @@ func (a *Agent) pluginJobs() {
 	for _, d := range dirs {
 		kind := d.Name()
 		switch kind {
-		case "nginx", "databases", "mail", "removed", "cron", "restore", "sftp", "forwards", "protect", "apps":
+		case "nginx", "databases", "mail", "removed", "cron", "restore", "sftp", "forwards", "protect", "apps", "certs":
 			continue
 		}
 		if !d.IsDir() || !kindRe.MatchString(kind) || !exists(filepath.Join(a.Plugins, kind)) {

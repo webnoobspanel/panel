@@ -10,7 +10,7 @@ use crate::db;
 use crate::error::{http, Error, Res};
 use crate::files::Entry;
 use crate::http::{client_ip, Match, Params, Req, Resp, Router};
-use crate::services::{aliases, apps, backups, cron, forwards, protect, databases, domains, files, mailboxes, tokens, users, Actor};
+use crate::services::{aliases, apps, backups, certs, cron, forwards, protect, databases, domains, files, mailboxes, tokens, users, Actor};
 use crate::sys::{self, iso, now};
 use crate::validate::{self as v, Input};
 use crate::Cx;
@@ -179,6 +179,20 @@ pub fn routes() -> Router<ApiRoute> {
     def!("DELETE", "/domains/:id/aliases/:aliasId", "Remove an additional name.", false, |c| {
         let (domain, alias) = aliases::remove(c.cx, c.actor, c.id("id"), c.id("aliasId"))?;
         ok(aliases::serialize(&alias, &domain))
+    });
+
+    // ---- own certificate ----
+    def!("GET", "/domains/:id/certificate", "The certificate the customer brought for the site, as the server reported it: installed, names, expires, issuer, error.", false, |c| {
+        let (_, status) = certs::get(c.cx, c.actor, c.id("id"))?;
+        ok(certs::serialize(status.as_ref()))
+    });
+    def!("POST", "/domains/:id/certificate", "Install your own certificate instead of Let's Encrypt. Body: certificate (PEM, intermediates below it), private_key (PEM, without password). The server checks and installs it within seconds; GET shows the result.", false, |c| {
+        certs::install(c.cx, c.actor, c.id("id"), &c.body)?;
+        ok(json!({ "queued": true }))
+    });
+    def!("DELETE", "/domains/:id/certificate", "Remove your own certificate. A site served over HTTPS gets one from Let's Encrypt instead; if that fails yours stays.", false, |c| {
+        certs::remove(c.cx, c.actor, c.id("id"))?;
+        ok(json!({ "queued": true }))
     });
 
     // ---- password-protected folders ----

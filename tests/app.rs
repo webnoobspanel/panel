@@ -1047,3 +1047,35 @@ fn a_customers_plan_limits_mailboxes_databases_and_web_space() {
     // Admins have no plan.
     assert!(!root.get("/").text.contains(" / "));
 }
+
+#[test]
+fn an_own_certificate_reaches_the_agent_with_the_key_sealed() {
+    let site = site();
+    let id = with_alice_domain(&site);
+    let mut alice = site.login("alice");
+    let url = format!("/domains/{id}/certificate");
+    let cert = "-----BEGIN CERTIFICATE-----\r\nMIIB\r\n-----END CERTIFICATE-----";
+    let key = "-----BEGIN PRIVATE KEY-----\nMIIEtopsecret\n-----END PRIVATE KEY-----";
+    // Refused before anything reaches the agent: not PEM, a key with a password, someone else's site.
+    alice.post(&url, &[("certificate", "hello"), ("private_key", key)]);
+    alice.post(&url, &[("certificate", cert), ("private_key", "-----BEGIN ENCRYPTED PRIVATE KEY-----\nx\n-----END ENCRYPTED PRIVATE KEY-----")]);
+    alice.post(&url, &[("certificate", cert), ("private_key", cert)]);
+    site.login("mallory").post(&url, &[("certificate", cert), ("private_key", key)]);
+    assert!(site.generated("certs").is_empty());
+
+    assert_eq!(alice.post(&url, &[("certificate", cert), ("private_key", key)]).status, 303);
+    let job = &site.generated("certs")[0].1;
+    assert!(job.contains(r#""action":"set""#) && job.contains(r#""domain":"alice-shop.com""#) && job.contains(r#"-----BEGIN CERTIFICATE-----\nMIIB\n"#), "{job}");
+    assert!(!job.contains("topsecret") && job.contains(r#""key":"v1."#), "the key must be sealed: {job}");
+
+    // The page shows what the agent reported, including why it refused.
+    let page = alice.get(&format!("/domains/{id}")).text;
+    assert!(!page.contains("Remove my certificate"));
+    fs::create_dir_all(site.dir.join("status/certs")).unwrap();
+    fs::write(site.dir.join("status/certs/alice-shop.com.json"), r#"{"state":"installed","names":["alice-shop.com","<b>x"],"not_after":"2027-05-01T12:00:00Z","issuer":"Some CA","error":"the certificate is not for alice-shop.com"}"#).unwrap();
+    let page = alice.get(&format!("/domains/{id}")).text;
+    assert!(page.contains("2027-05-01<") && page.contains("Some CA") && page.contains("the certificate is not for alice-shop.com") && page.contains("&lt;b&gt;x") && page.contains("Remove my certificate"), "{page}");
+
+    assert_eq!(alice.post(&format!("{url}/delete"), &[]).status, 303);
+    assert!(site.generated("certs")[1].1.contains(r#""action":"delete""#));
+}

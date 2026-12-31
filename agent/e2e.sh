@@ -210,6 +210,16 @@ if [ -f /panel ]; then
   check "panel: an alias shows the same site, and the certificate covers it" '[ "$(curl -sk --resolve www.shop-alias.example.org:443:127.0.0.1 https://www.shop-alias.example.org/)" = "from-panel $W" ] && san | grep -q "DNS:www.shop-alias.example.org"'
   api DELETE /domains/$ID/aliases/$AID >/dev/null; agent
   check "panel: a removed alias leaves the vhost and the certificate"       '! grep -q shop-alias /etc/nginx/sites-enabled/webnoobs-$D.conf && ! san | grep -q shop-alias && [ "$(curl -sk --resolve $D:443:127.0.0.1 https://$D/)" = "from-panel $W" ]'
+  # A certificate of the customer's own: a wrong one is refused with the reason, the right one is served, removing it brings Let's Encrypt back.
+  owncert() { openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=$2" -addext "subjectAltName=DNS:$1" -keyout /tmp/own.key -out /tmp/own.crt 2>/dev/null; jq -n --rawfile c /tmp/own.crt --rawfile k /tmp/own.key '{certificate:$c,private_key:$k}'; }
+  served() { echo | openssl s_client -connect 127.0.0.1:443 -servername $D 2>/dev/null | openssl x509 -noout -issuer; }
+  api POST /domains/$ID/certificate "$(owncert other.example Wrong-CA)" >/dev/null; agent
+  check "panel: a certificate for another name is refused and says why"     'api GET /domains/$ID/certificate | jq -r .data.error | grep -q "not for $D" && ! served | grep -q Wrong-CA && ls $G/certs/*.failed'
+  rm -f $G/certs/*.failed   # the refusal above is meant to fail
+  api POST /domains/$ID/certificate "$(owncert $D Own-CA)" >/dev/null; agent
+  check "panel: the customer's own certificate is served"                   'served | grep -q Own-CA && [ "$(api GET /domains/$ID/certificate | jq -r .data.installed)" = true ] && [ ! -e /etc/letsencrypt/renewal/$D.conf ] && [ "$(stat -c %a /etc/letsencrypt/live/$D/privkey.pem)" = 600 ]'
+  api DELETE /domains/$ID/certificate >/dev/null; agent
+  check "panel: removing it brings the Let's Encrypt certificate back"      '! served | grep -q Own-CA && [ -e /etc/letsencrypt/renewal/$D.conf ] && [ "$(api GET /domains/$ID/certificate | jq -r .data.installed)" = false ] && [ "$(curl -sk --resolve $D:443:127.0.0.1 https://$D/)" = "from-panel $W" ]'
   check "panel: the statistics count today's visits"                        '[ "$(api GET /domains/$ID/stats | jq -r ".data[0].day")" = "$DAY" ] && [ "$(api GET /domains/$ID/stats | jq -r ".data[0].hits")" -ge 1 ]'
   check "panel: the site's access log arrives"                              'api GET /domains/$ID/logs | jq -r .data.access | grep -q "GET / "'
   check "panel: the dashboard data shows the agent and nginx as running"    '[ "$(api GET /server | jq -r .data.agent.services.nginx)" = active ]'
