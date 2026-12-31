@@ -180,7 +180,7 @@ pub fn nginx_config(cfg: &Config, d: &Vhost) -> Res<String> {
         php_extra.push_str("        fastcgi_param PHP_VALUE \"display_errors=1\";\n");
     }
     let mut error_pages = String::from(if d.error_pages { "    error_page 404 /404.html;\n    error_page 500 502 503 504 /50x.html;\n" } else { "" });
-    // shortcut: a site that redirects its visitors elsewhere blocks nobody; add the lines to REDIRECT if that is ever wanted.
+    // A site that redirects its visitors elsewhere blocks nobody: nginx answers a "return" before it looks at "deny".
     for ip in d.blocked_ips.split_whitespace().filter_map(ip_or_net).take(MAX_BLOCKED_IPS) {
         error_pages.push_str(&format!("    deny {ip};\n"));
     }

@@ -58,10 +58,10 @@ pub fn failed_jobs(cfg: &crate::config::Config) -> Vec<FailedJob> {
 }
 
 impl FailedJob {
-    /// Whether the job was for this site: the site itself, one of its mailboxes, or an action on it.
-    /// The action words are the ones provision.rs puts in front of a domain name.
+    /// Whether the job was for this site or database: the thing itself, one of a site's mailboxes, or an action on it.
+    /// The action words are the ones provision.rs puts in front of the name.
     pub fn is_for(&self, domain: &str) -> bool {
-        self.label == domain || self.label.ends_with(&format!("@{domain}")) || ["set", "disable", "delete", "copy", "wordpress"].iter().any(|action| self.label == format!("{action}-{domain}"))
+        self.label == domain || self.label.ends_with(&format!("@{domain}")) || ["set", "disable", "delete", "copy", "wordpress", "create", "password", "drop"].iter().any(|action| self.label == format!("{action}-{domain}"))
     }
 }
 

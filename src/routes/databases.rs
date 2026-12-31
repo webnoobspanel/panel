@@ -98,8 +98,20 @@ pub fn register(r: &mut Routes) {
             )
         };
 
+        // Jobs for these databases the agent gave up on; the reason is on the admin's dashboard.
+        let failed_jobs = crate::services::failed_jobs(&rq.cx.app.cfg);
+        let failed: Vec<&str> = rows.iter().filter(|d| failed_jobs.iter().any(|j| j.is_for(&d.name))).map(|d| d.name.as_str()).collect();
+        let failed_notice = (!failed.is_empty()).then(|| {
+            html!(
+                r#"<div class="notice"><div><strong>The server could not apply a change to</strong> <span class="mono" translate="no">{}</span>. {}</div></div>"#,
+                failed.join(", "),
+                if user.is_admin { html!(r#"The reasons are on the <a href="/">dashboard</a>."#) } else { html!("Make the change again; if it fails once more, ask the administrator of this server.") }
+            )
+        });
+
         let body = html!(
             r#"
+      {}
       {}
       <section class="card">
         {}
@@ -120,6 +132,7 @@ pub fn register(r: &mut Routes) {
         <div class="actions"><button class="button primary" type="submit">Create database</button></div>
       </form>"#,
             page_head(t("Databases"), Head { intro: text("MySQL databases with one dedicated user each. Names are prefixed with your username so they never collide."), ..Head::default() }),
+            failed_notice,
             table,
             csrf_field(rq),
             prefix_for(&user.username),

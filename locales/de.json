@@ -463,6 +463,7 @@
   "The reply can have up to 2000 characters of plain text.": "Die Antwort kann bis zu 2000 Zeichen reinen Text haben.",
   "The same site under more domain names, each with and without www. Point their DNS at this server first: with HTTPS on, the certificate has to cover every name, and nothing changes until it does.": "Dieselbe Site unter weiteren Domainnamen, jeweils mit und ohne www. Richte zuerst deren DNS auf diesen Server: Bei aktivem HTTPS muss das Zertifikat jeden Namen abdecken, und bis dahin ändert sich nichts.",
   "The server checks your certificate now. Reload this page in a few seconds to see the result.": "Der Server prüft dein Zertifikat jetzt. Lade diese Seite in ein paar Sekunden neu, um das Ergebnis zu sehen.",
+  "The server could not apply a change to": "Der Server konnte eine Änderung nicht umsetzen an",
   "The server could not apply {} changes to this site": "Der Server konnte {} Änderungen an dieser Seite nicht umsetzen",
   "The server has not reported a service of that name.": "Der Server hat keinen Dienst mit diesem Namen gemeldet.",
   "The server is still working on a backup of this database. Try again in a moment.": "Der Server arbeitet noch an einem Backup dieser Datenbank. Versuch es gleich noch einmal.",

@@ -1206,6 +1206,12 @@ fn a_backup_can_be_asked_for_now_but_only_one_at_a_time() {
     alice.post(&format!("/databases/{db}/backups/now"), &[]);
     let jobs = site.generated("backup");
     assert!(jobs.len() == 2 && jobs.iter().any(|j| j.1.contains(r#""database":"alice_shop""#)), "{jobs:?}");
+
+    // A dump the agent could not make shows on the owner's list of databases, and on nobody else's.
+    assert!(!alice.get("/databases").text.contains("could not apply"));
+    fs::write(site.dir.join("generated/backup/1798700000000-000009-alice_shop.json.failed"), "{}").unwrap();
+    assert!(alice.get("/databases").text.contains("could not apply a change to"));
+    assert!(!site.login("mallory").get("/databases").text.contains("could not apply"));
 }
 
 #[test]
