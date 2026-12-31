@@ -44,6 +44,24 @@ pub fn db_restore(cx: Cx, actor: &Actor, id: i64, day: &str) -> Res<Database> {
     Ok(database)
 }
 
+/// Asks the agent to put a copy of that day's dump into the folder "backups" of the site the database belongs to.
+pub fn db_copy(cx: Cx, actor: &Actor, id: i64, day: &str) -> Res<(Database, Domain)> {
+    let (database, days) = db_list(cx, actor, id)?;
+    if !days.iter().any(|d| d == day) {
+        return http(404, "There is no backup for that day.");
+    }
+    let Some(domain_id) = database.domain_id else {
+        return invalid("This database belongs to no site, so there is no folder to put the copy in.");
+    };
+    let domain = writable_domain_for(cx, &actor.user, domain_id)?;
+    if waiting(cx, &database.name) {
+        return invalid("The server is still working on a backup of this database. Try again in a moment.");
+    }
+    crate::provision::write_db_backup_copy_job(cx, &database.name, &domain.name, day)?;
+    audit(cx, actor, "backup.copy", Some(&format!("{} {day}", database.name)))?;
+    Ok((database, domain))
+}
+
 /// One at a time per site or database: a backup is heavy, and a second request would only repeat the first.
 fn waiting(cx: Cx, name: &str) -> bool {
     std::fs::read_dir(cx.app.cfg.generated_dir.join("backup")).ok().is_some_and(|dir| dir.flatten().any(|e| {

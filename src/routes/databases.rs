@@ -147,7 +147,8 @@ pub fn register(r: &mut Routes) {
                 .map(|day| {
                     let confirm = format!("Load the backup of {} into {}? Changes made since then are lost.", day, database.name);
                     let restore = post_button(rq, &format!("/databases/{}/backups/restore", database.id), "Restore", Btn { cls: "danger", fields: &[("day", day.as_str())], confirm: &confirm });
-                    html!(r#"<tr><td class="mono strong">{}</td><td class="right">{}</td></tr>"#, day, restore)
+                    let copy = database.domain_id.is_some().then(|| post_button(rq, &format!("/databases/{}/backups/copy", database.id), "Copy to site folder", Btn { cls: "secondary", fields: &[("day", day.as_str())], ..Btn::default() }));
+                    html!(r#"<tr><td class="mono strong">{}</td><td class="right">{} {}</td></tr>"#, day, copy, restore)
                 })
                 .collect();
             html!(
@@ -179,6 +180,12 @@ pub fn register(r: &mut Routes) {
             list
         );
         rq.page(&format!("Backups · {}", database.name), "databases", body)
+    });
+
+    post(r, "/databases/:id/backups/copy", |rq| {
+        let (database, domain) = backups::db_copy(rq.cx, &rq.actor(), rq.id("id"), &rq.f("day"))?;
+        rq.set_flash("ok", &format!("Copy requested. Within a few minutes it is in the folder backups of {}; fetch it with SFTP and delete it there afterwards.", domain.name))?;
+        Ok(Resp::redirect(&format!("/databases/{}/backups", database.id)))
     });
 
     post(r, "/databases/:id/backups/now", |rq| {

@@ -268,6 +268,11 @@ pub fn routes() -> Router<ApiRoute> {
         backups::db_now(c.cx, c.actor, c.id("id"))?;
         ok(json!({ "queued": true }))
     });
+    def!("POST", "/databases/:id/backups/copy", "Put a copy of a dump into the folder backups of the site the database belongs to, to fetch it with SFTP. Body: day (YYYY-MM-DD).", false, |c| {
+        let day = v::s(c.body.get("day"));
+        let (database, domain) = backups::db_copy(c.cx, c.actor, c.id("id"), &day)?;
+        ok(json!({ "database": database.name, "domain": domain.name, "day": day, "file": format!("backups/{}-{day}.sql.gz", database.name), "state": "requested" }))
+    });
     def!("POST", "/databases/:id/backups/restore", "Load a nightly dump back into the database. Body: day (YYYY-MM-DD).", false, |c| {
         let day = v::s(c.body.get("day"));
         let database = backups::db_restore(c.cx, c.actor, c.id("id"), &day)?;

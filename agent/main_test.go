@@ -1479,6 +1479,17 @@ func TestBackupCopy(t *testing.T) {
 			t.Errorf("accepted %s", bad)
 		}
 	}
+	// A database's dump goes the same way, into the site it belongs to.
+	dump := filepath.Join(a.BackupDir, "databases", "alice_shop", "2026-01-04.sql.gz")
+	put(t, dump, []byte("x"))
+	for _, bad := range []string{`{"database":"alice_shop","domain":"nosuch.example","day":"2026-01-04"}`, `{"database":"../example.com","domain":"example.com","day":"2026-01-04"}`, `{"database":"alice_blog","domain":"example.com","day":"2026-01-04"}`} {
+		if f := job(bad); !exists(f + ".failed") {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+	if f := job(`{"database":"alice_shop","domain":"example.com","day":"2026-01-04"}`); exists(f+".failed") || !strings.HasSuffix((*calls)[len(*calls)-1], " /var/www/vhosts/example.com alice_shop-2026-01-04.sql.gz "+dump) {
+		t.Errorf("dump copy: ran %q", (*calls)[len(*calls)-1])
+	}
 	n := len(*calls)
 	if f := job(`{"domain":"example.com","day":"2026-01-04"}`); exists(f + ".failed") {
 		t.Fatal("refused")

@@ -1235,3 +1235,29 @@ fn a_backup_can_be_copied_into_the_site_folder_to_fetch_it() {
     assert_eq!(jobs.len(), 1);
     assert!(jobs[0].1.contains(r#""domain":"alice-shop.com""#) && jobs[0].1.contains(r#""day":"2026-12-30""#), "{}", jobs[0].1);
 }
+
+#[test]
+fn a_database_dump_can_be_copied_into_the_folder_of_its_site() {
+    let site = site();
+    let id = with_alice_domain(&site);
+    let mut alice = site.login("alice");
+    let id_text = id.to_string();
+    alice.post("/databases", &[("name", "loose")]);
+    alice.post("/databases", &[("name", "shop"), ("domain_id", id_text.as_str())]);
+    let loose = site.count("SELECT id FROM databases WHERE name = 'alice_loose'");
+    let shop = site.count("SELECT id FROM databases WHERE name = 'alice_shop'");
+    fs::create_dir_all(site.dir.join("status/backups/db")).unwrap();
+    for name in ["alice_loose", "alice_shop"] {
+        fs::write(site.dir.join(format!("status/backups/db/{name}.json")), r#"["2026-12-30"]"#).unwrap();
+    }
+    // A database without a site has no folder to go to; nobody else's dump; only a day that exists.
+    assert!(!alice.get(&format!("/databases/{loose}/backups")).text.contains("Copy to site folder"));
+    alice.post(&format!("/databases/{loose}/backups/copy"), &[("day", "2026-12-30")]);
+    site.login("mallory").post(&format!("/databases/{shop}/backups/copy"), &[("day", "2026-12-30")]);
+    alice.post(&format!("/databases/{shop}/backups/copy"), &[("day", "2026-12-29")]);
+    assert!(site.generated("backup").is_empty());
+    assert!(alice.get(&format!("/databases/{shop}/backups")).text.contains("Copy to site folder"));
+    alice.post(&format!("/databases/{shop}/backups/copy"), &[("day", "2026-12-30")]);
+    let jobs = site.generated("backup");
+    assert!(jobs.len() == 1 && jobs[0].1.contains(r#""database":"alice_shop""#) && jobs[0].1.contains(r#""domain":"alice-shop.com""#) && jobs[0].1.contains(r#""day":"2026-12-30""#), "{jobs:?}");
+}

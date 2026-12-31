@@ -263,6 +263,8 @@ if [ -f /panel ]; then
   check "panel: the next backup leaves the copies out"                        '! tar -tzf $B/blog.example.net/$(date +%F).tar.gz | grep -q "^blog.example.net/backups/" && tar -tzf $B/blog.example.net/$(date +%F).tar.gz | grep -q "httpdocs/"'
   WPDB=$(api GET /databases | jq -r '.data[] | select(.name | test("_wp")) | .id'); api POST /databases/$WPDB/backups >/dev/null; agent
   check "panel: a database dump asked for now is listed and holds its tables" '[ "$(api GET /databases/$WPDB/backups | jq -r ".data[0]")" = "$(date +%F)" ] && zcat /var/lib/webnoobs-agent/backups/databases/*_wp*/$(date +%F).sql.gz | grep -q "CREATE TABLE \`wp_options\`"'
+  api POST /databases/$WPDB/backups/copy "{\"day\":\"$(date +%F)\"}" >/dev/null; agent
+  check "panel: a copy of a dump lands in the folder of the database's site"   'f=$(ls $V/*/backups/*_wp*-$(date +%F).sql.gz) && cmp -s $f $B/databases/*_wp*/$(date +%F).sql.gz && [ "$(stat -c %U $f)" = "$(stat -c %U $(dirname $(dirname $f))/httpdocs)" ]'
   OLDPID=$(cat /run/php/php8.4-fpm.pid); api POST /server/services/restart '{"service":"php8.4-fpm"}' >/dev/null; agent
   check "panel: an admin restarts PHP from the panel, and sites still answer" '[ "$(cat /run/php/php8.4-fpm.pid)" != "$OLDPID" ] && page blog.example.net | grep -q "Panel Blog" && [ "$(api POST /server/services/restart "{\"service\":\"sshd.socket\"}" | jq -r .error.status)" = 422 ]'
   check "panel: no failed job"                                              '! ls $G/*/*.failed'

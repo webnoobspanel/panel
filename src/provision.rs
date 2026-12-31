@@ -278,6 +278,12 @@ pub fn write_backup_copy_job(cx: Cx, domain: &str, day: &str) -> Res<()> {
     write_job(cx, "backup", &format!("copy-{name}"), json!({ "domain": name, "day": day, "at": iso(now()) }))
 }
 
+/// The same for a database's dump, into the folder of the site the database belongs to.
+pub fn write_db_backup_copy_job(cx: Cx, database: &str, domain: &str, day: &str) -> Res<()> {
+    let (name, site) = (db_identifier(database)?, hostname(domain)?);
+    write_job(cx, "backup", &format!("copy-{name}"), json!({ "database": name, "domain": site, "day": day, "at": iso(now()) }))
+}
+
 /// Asks the agent to dump the database now, as today's backup of it.
 pub fn write_db_backup_job(cx: Cx, database: &str) -> Res<()> {
     let name = db_identifier(database)?;

@@ -1673,6 +1673,27 @@ func (a *Agent) backupJob(raw []byte) error {
 	if a.BackupDir == "" {
 		return errors.New("backups are off")
 	}
+	if job.Day != "" {
+		// A copy for the customer to fetch over SFTP: <site>/backups/<name>-<day>.tar.gz, or .sql.gz for a database.
+		if !dayRe.MatchString(job.Day) || !validHostname(job.Domain) || !exists(filepath.Join(a.Generated, "nginx", job.Domain+".conf")) {
+			return errors.New("bad copy request")
+		}
+		archive, name := filepath.Join(a.BackupDir, job.Domain, job.Day+".tar.gz"), job.Domain+"-"+job.Day+".tar.gz"
+		if job.Database != "" {
+			if !identRe.MatchString(job.Database) {
+				return errors.New("bad database name")
+			}
+			archive, name = filepath.Join(a.BackupDir, "databases", job.Database, job.Day+".sql.gz"), job.Database+"-"+job.Day+".sql.gz"
+		}
+		if !exists(archive) {
+			return errors.New("no such backup")
+		}
+		// Root only opens the archive; the site's account writes the copy. Whatever
+		// the customer put at "backups" (a link, say) leads nowhere they could not write anyway.
+		_, err := run("", "sh", "-c", `exec runuser -u "$1" -- sh -c 'umask 077; mkdir -p "$1/backups" && cat > "$1/backups/$2.part" && mv "$1/backups/$2.part" "$1/backups/$2"' sh "$2" "$3" < "$4"`,
+			"sh", siteUser(job.Domain), a.Vhosts+"/"+job.Domain, name, archive)
+		return err
+	}
 	if job.Database != "" {
 		return a.dumpNow(job.Database)
 	}
@@ -1680,18 +1701,6 @@ func (a *Agent) backupJob(raw []byte) error {
 		return errors.New("no such site")
 	}
 	dir := filepath.Join(a.BackupDir, job.Domain)
-	if job.Day != "" {
-		// A copy for the customer to fetch over SFTP: <site>/backups/<domain>-<day>.tar.gz.
-		archive := filepath.Join(dir, job.Day+".tar.gz")
-		if !dayRe.MatchString(job.Day) || !exists(archive) {
-			return errors.New("no such backup")
-		}
-		// Root only opens the archive; the site's account writes the copy. Whatever
-		// the customer put at "backups" (a link, say) leads nowhere they could not write anyway.
-		_, err := run("", "sh", "-c", `exec runuser -u "$1" -- sh -c 'umask 077; mkdir -p "$1/backups" && cat > "$1/backups/$2.part" && mv "$1/backups/$2.part" "$1/backups/$2"' sh "$2" "$3" < "$4"`,
-			"sh", siteUser(job.Domain), a.Vhosts+"/"+job.Domain, job.Domain+"-"+job.Day+".tar.gz", archive)
-		return err
-	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
