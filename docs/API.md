@@ -111,7 +111,7 @@ Email the customer the temporary password (they must change it at first sign-in)
 | GET, PUT | `/domains/:id/files/content` | GET `?path=`. PUT: `path`, `contents`, `create?` |
 | POST | `/domains/:id/files/directories` | `path` |
 | POST | `/domains/:id/files/rename` | `path`, `name` (the new name, in the same folder). `409` if the name is taken |
-| GET, POST | `/databases` | POST: `name`, `domain_id?`, `owner_id?` (admin). Password returned once |
+| GET, POST | `/databases` | GET: each with `size_bytes` (the server's hourly figure, `null` until measured). POST: `name`, `domain_id?`, `owner_id?` (admin). Password returned once |
 | GET, DELETE | `/databases/:id` | |
 | POST | `/databases/:id/reset-password` | new password returned once |
 | GET | `/activity?limit=&before=` | audit log; `source` is `web`, `api` or `cli` |

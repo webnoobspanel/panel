@@ -404,6 +404,8 @@ fn database_passwords_are_shown_once_and_never_stored_in_plain_text() {
     fs::write(site.dir.join("status/usage.json"), r#"{"at":1,"kb":{},"db_kb":{"root_shop":3072,"other_db":999}}"#).unwrap();
     let page = root.get("/databases").text;
     assert!(page.contains("3.0 MB") && !page.contains("999"), "{page}");
+    let token = root.api_token(&password_of("root"), &[]).unwrap();
+    assert!(api(&site, Some(&token), "GET", "/databases", None, &[]).text.contains(r#""size_bytes":3145728"#));
     let job: serde_json::Value = serde_json::from_str(job).unwrap();
     assert_eq!((job["action"].as_str(), job["name"].as_str(), job["user"].as_str()), (Some("create"), Some("root_shop"), Some("root_shop")));
     assert_eq!(c::decrypt_secret(&site.app.key, job["password"].as_str().unwrap()).unwrap(), pw);

@@ -338,13 +338,16 @@ pub fn routes() -> Router<ApiRoute> {
 
     // ---- databases ----
     def!("GET", "/databases", "List databases. Admins may filter with ?owner_id=.", false, |c| {
-        ok(databases::list(c.cx, c.actor, c.owner_filter()?)?.iter().map(databases::serialize).collect())
+        ok(databases::list(c.cx, c.actor, c.owner_filter()?)?.iter().map(|d| with(databases::serialize(d), "size_bytes", databases::used_bytes(c.cx, &d.name))).collect())
     });
     def!("POST", "/databases", "Create a database. Body: name, domain_id?, owner_id? (admin). The password is returned once.", false, |c| {
         let (row, password) = databases::create(c.cx, c.actor, &c.body)?;
         created(with(databases::serialize(&row), "password", password))
     });
-    def!("GET", "/databases/:id", "Get a database.", false, |c| ok(databases::serialize(&databases::get(c.cx, c.actor, c.id("id"))?)));
+    def!("GET", "/databases/:id", "Get a database.", false, |c| {
+        let d = databases::get(c.cx, c.actor, c.id("id"))?;
+        ok(with(databases::serialize(&d), "size_bytes", databases::used_bytes(c.cx, &d.name)))
+    });
     def!("POST", "/databases/:id/reset-password", "Generate a new password (returned once).", false, |c| {
         let (row, password) = databases::reset_password(c.cx, c.actor, c.id("id"))?;
         ok(with(databases::serialize(&row), "password", password))
