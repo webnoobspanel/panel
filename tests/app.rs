@@ -1226,7 +1226,16 @@ fn a_mailbox_can_answer_by_itself_while_its_owner_is_away() {
 
     alice.post(&url, &[("subject", "Away"), ("text", "")]);
     assert_eq!(site.text("SELECT autoreply_subject || autoreply_text FROM mailboxes"), "");
-    assert!(site.generated("mail").last().unwrap().1.contains(r#""text":"""#));
+
+    // The quota can be changed from the page too, within the limits, and only by the owner.
+    let quota = format!("/domains/{id}/mail/{mailbox}/quota");
+    site.login("mallory").post(&quota, &[("quota_mb", "2048")]);
+    alice.post(&quota, &[("quota_mb", "1")]);
+    assert_eq!(site.count("SELECT quota_mb FROM mailboxes"), 1024);
+    alice.post(&quota, &[("quota_mb", "2048")]);
+    assert_eq!(site.count("SELECT quota_mb FROM mailboxes"), 2048);
+    assert!(site.generated("mail").iter().any(|j| j.1.contains(r#""action":"set""#) && j.1.contains(r#""quota_mb":2048"#) && j.1.contains(r#""password":null"#)));
+    assert!(site.generated("mail").iter().any(|j| j.1.contains(r#""action":"autoreply""#) && j.1.contains(r#""text":"""#)));
 }
 
 #[test]

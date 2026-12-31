@@ -35,6 +35,14 @@ pub fn register(r: &mut Routes) {
                   </form>
                 </details>
                 <details class="pop">
+                  <summary class="button small secondary">Quota</summary>
+                  <form method="post" action="{}/{}/quota" class="form pop-body">
+                    {}
+                    <label>Quota (MB) <input name="quota_mb" value="{}" required inputmode="numeric" maxlength="6" class="mono"></label>
+                    <button class="button small primary" type="submit">Save</button>
+                  </form>
+                </details>
+                <details class="pop">
                   <summary class="button small secondary">Automatic reply{}</summary>
                   <form method="post" action="{}/{}/autoreply" class="form pop-body">
                     {}
@@ -48,6 +56,10 @@ pub fn register(r: &mut Routes) {
                             base,
                             b.id,
                             csrf_field(rq),
+                            base,
+                            b.id,
+                            csrf_field(rq),
+                            b.quota_mb,
                             (!b.autoreply_text.is_empty()).then(|| html!(r#" <em class="pill lime">on</em>"#)),
                             base,
                             b.id,
@@ -206,6 +218,14 @@ pub fn register(r: &mut Routes) {
         input.insert("password".into(), json!(rq.f("password")));
         mailboxes::update(rq.cx, &rq.actor(), rq.id("id"), rq.id("boxId"), &input)?;
         rq.set_flash("ok", "Mailbox password changed.")?;
+        Ok(Resp::redirect(&format!("/domains/{}/mail", rq.id("id"))))
+    });
+
+    post(r, "/domains/:id/mail/:boxId/quota", |rq| {
+        let mut input = Input::new();
+        input.insert("quota_mb".into(), json!(rq.f("quota_mb")));
+        mailboxes::update(rq.cx, &rq.actor(), rq.id("id"), rq.id("boxId"), &input)?;
+        rq.set_flash("ok", "Mailbox quota changed.")?;
         Ok(Resp::redirect(&format!("/domains/{}/mail", rq.id("id"))))
     });
 
