@@ -119,7 +119,20 @@ pub fn register(r: &mut Routes) {
           <label>New name <input name="name" required maxlength="128" class="mono" spellcheck="false"></label>
         </div>
         <div class="actions"><button class="button secondary" type="submit">Rename</button></div>
+      </form>
+      <form method="post" action="{}/move" class="card form">
+        {}
+        <h2>Move</h2>
+        <div class="grid">
+          <label>File or folder <select name="path" class="mono">{}</select></label>
+          <label>Into the folder <input name="dir" maxlength="500" class="mono" spellcheck="false" placeholder="assets/images">
+            <small>From the web root; leave empty for the web root itself. The folder must exist.</small></label>
+        </div>
+        <div class="actions"><button class="button secondary" type="submit">Move</button></div>
       </form>"#,
+                    base,
+                    csrf_field(rq),
+                    options.clone(),
                     base,
                     csrf_field(rq),
                     options
@@ -222,6 +235,12 @@ pub fn register(r: &mut Routes) {
     post(r, "/domains/:id/files/rename", |rq| {
         let (domain, rel) = files::rename(rq.cx, &rq.actor(), rq.id("id"), &rq.f("path"), &rq.f("name"))?;
         rq.set_flash("ok", &format!("Renamed to {rel}."))?;
+        Ok(Resp::redirect(&list_url(domain.id, parent_of(&rel))))
+    });
+
+    post(r, "/domains/:id/files/move", |rq| {
+        let (domain, rel) = files::move_into(rq.cx, &rq.actor(), rq.id("id"), &rq.f("path"), &rq.f("dir"))?;
+        rq.set_flash("ok", &format!("Moved to {rel}."))?;
         Ok(Resp::redirect(&list_url(domain.id, parent_of(&rel))))
     });
 

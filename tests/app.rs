@@ -241,6 +241,20 @@ fn file_manager_traversal_is_refused_normal_edits_work() {
         assert!(docroot.join("static/main.css").exists(), "renamed to {bad:?}");
     }
     assert!(fs::read_to_string(docroot.join("hello.php")).unwrap().starts_with("<?php"), "an existing file was replaced");
+    // Move: into an existing folder of the same web root only.
+    alice.post(&format!("/domains/{id}/files/mkdir"), &[("dir", "static"), ("name", "css")]);
+    let mut mv = |path: &str, dir: &str| alice.post(&format!("/domains/{id}/files/move"), &[("path", path), ("dir", dir)]);
+    mv("static/main.css", "static/css");
+    assert!(docroot.join("static/css/main.css").exists() && !docroot.join("static/main.css").exists());
+    for (path, dir) in [("static", "static/css"), ("static", "static"), ("hello.php", "nowhere"), ("hello.php", "../.."), ("hello.php", "static/css/main.css"), ("", "static")] {
+        mv(path, dir);
+        assert!(docroot.join("hello.php").exists() && docroot.join("static/css/main.css").exists(), "moved {path:?} into {dir:?}");
+    }
+    assert!(!site.dir.join("vhosts/hello.php").exists() && !site.dir.join("vhosts/alice-shop.com/hello.php").exists());
+    mv("static/css/main.css", "");
+    assert!(docroot.join("main.css").exists());
+    mv("main.css", "static");
+    alice.post(&format!("/domains/{id}/files/delete"), &[("path", "static/css")]);
     alice.post(&format!("/domains/{id}/files/rename"), &[("path", ""), ("name", "gone")]);
     alice.post(&format!("/domains/{id}/files/rename"), &[("path", "static"), ("name", "assets")]);
     alice.post(&format!("/domains/{id}/files/delete"), &[("path", "assets")]);

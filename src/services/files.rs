@@ -104,6 +104,15 @@ pub fn rename(cx: Cx, actor: &Actor, domain_id: i64, path: &str, name: &str) -> 
     Ok((domain, new))
 }
 
+pub fn move_into(cx: Cx, actor: &Actor, domain_id: i64, path: &str, dir: &str) -> Res<(Domain, String)> {
+    let domain = writable_domain_for(cx, &actor.user, domain_id)?;
+    let (rel, dir) = (clean(path)?, clean(dir)?);
+    files::move_into(&docroot(&cx.app.cfg, &domain.name)?, &rel, &dir)?;
+    let new = join(&dir, rel.rsplit('/').next().unwrap_or_default());
+    audit(cx, actor, "file.move", Some(&format!("{}/{rel} → {new}", domain.name)))?;
+    Ok((domain, new))
+}
+
 pub fn remove(cx: Cx, actor: &Actor, domain_id: i64, path: &str) -> Res<(Domain, String)> {
     let domain = writable_domain_for(cx, &actor.user, domain_id)?;
     let rel = clean(path)?;
