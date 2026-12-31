@@ -278,6 +278,11 @@ pub fn write_protect_job(cx: Cx, domain: &str, path: &str, login: Option<(&str, 
     write_job(cx, "protect", &format!("{action}-{name}"), job)
 }
 
+/// Ask the agent to restart one of the services it reports.
+pub fn write_service_job(cx: Cx, service: &str) -> Res<()> {
+    write_job(cx, "services", &format!("restart-{service}"), json!({ "action": "restart", "service": service, "at": iso(now()) }))
+}
+
 /// Install the customer's own certificate (chain, private key), or with None go back to Let's Encrypt.
 pub fn write_cert_job(cx: Cx, domain: &str, pair: Option<(&str, &str)>) -> Res<()> {
     let name = hostname(domain)?;

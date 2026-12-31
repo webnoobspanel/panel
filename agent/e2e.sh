@@ -14,11 +14,12 @@ set -u
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq >/dev/null && apt-get install -y -qq nginx php8.4-fpm php8.4-cli php8.4-mysql mariadb-server postfix acl cron curl openssl gzip procps openssh-server openssh-client sshpass dovecot-core dovecot-lmtpd opendkim jq >/dev/null 2>&1 || { echo "FAIL install"; exit 1; }
 
-# Containers have no systemd: map the two things the agent asks of it onto the init scripts.
+# Containers have no systemd: map the three things the agent asks of it onto the init scripts.
 cat > /usr/local/bin/systemctl <<'S'
 #!/bin/sh
 case "$1" in
   reload) exec service "$2" reload ;;
+  restart) service "$2" stop; sleep 2; exec service "$2" start ;;   # the init script's own restart starts PHP before the old one is gone
   is-active) if service "$2" status >/dev/null 2>&1; then echo active; else echo inactive; exit 3; fi ;;
   *) exit 1 ;;
 esac
@@ -234,6 +235,8 @@ if [ -f /panel ]; then
   check "panel: a second install into the same site is refused"             '[ "$(api POST /domains/$BID/wordpress "{\"title\":\"x\",\"admin_user\":\"editor\",\"admin_email\":\"editor@example.org\"}" | jq -r .error.status)" = 422 ] && [ -z "$(ls $G/apps)" ]'
   api DELETE /domains/$ID >/dev/null; agent
   check "panel: a deleted site is archived and no longer served"            '[ ! -e $V/$D ] && ls /var/lib/webnoobs-agent/archive/$D-*.tar.gz && [ "$(page $D)" != "from-panel $W" ]'
+  OLDPID=$(cat /run/php/php8.4-fpm.pid); api POST /server/services/restart '{"service":"php8.4-fpm"}' >/dev/null; agent
+  check "panel: an admin restarts PHP from the panel, and sites still answer" '[ "$(cat /run/php/php8.4-fpm.pid)" != "$OLDPID" ] && page blog.example.net | grep -q "Panel Blog" && [ "$(api POST /server/services/restart "{\"service\":\"sshd.socket\"}" | jq -r .error.status)" = 422 ]'
   check "panel: no failed job"                                              '! ls $G/*/*.failed'
   [ $fails -eq 0 ] || { echo "--- panel log ---"; tail -20 /tmp/panel.log; echo "$DB"; api GET /domains/$ID; }
 fi

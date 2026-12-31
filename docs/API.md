@@ -85,6 +85,7 @@ Email the customer the temporary password (they must change it at first sign-in)
 | GET | `/domains/:id/backups` | Days a nightly backup of the site's files exists for |
 | POST | `/domains/:id/backups/restore` | `day` (`YYYY-MM-DD`). Files only; databases and mail stay |
 | GET | `/server` | admin. Uptime, load, memory, panel version, and `agent` (`seen_at`, `services`; `null` if it never reported) |
+| POST | `/server/services/restart` | admin. `service`: a name from `GET /server` (`agent.services`). nginx is only restarted when its configuration is sound |
 | GET, POST | `/users` | admin. POST: `username`, `email`, `role?`, `max_domains?`, `max_mailboxes?`, `max_databases?`, `disk_mb?`, `password?` |
 | GET, PATCH, DELETE | `/users/:id` | admin. PATCH: `email` and the plan: `max_domains`, `max_mailboxes`, `max_databases`, `disk_mb` (web space of all sites together in MB, 0 = no limit; the panel then refuses uploads, new files and new sites) |
 | POST | `/users/:id/suspend`, `/unsuspend`, `/reset-password`, `/unlock` | admin |

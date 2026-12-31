@@ -1,5 +1,5 @@
 use super::activity::{activity_table, recent};
-use super::{get, Routes};
+use super::{get, post, Routes};
 use crate::db;
 use crate::html;
 use crate::html::{on, Html};
@@ -64,11 +64,24 @@ pub fn register(r: &mut Routes) {
                 None => agent_notice = Some(html!(r#"<div class="notice"><div><strong>The agent has never reported.</strong> Changes made in the panel are not applied to the server until it runs.</div></div>"#)),
             }
             if let Some((_, services)) = health.filter(|(_, s)| !s.is_empty()) {
-                let pills: Vec<Html> = services.iter().map(|(name, state)| html!(r#"<em class="pill {}" translate="no">{} · {}</em> "#, if state == "active" { "lime" } else { "red" }, name, state)).collect();
+                let pills: Vec<Html> = services
+                    .iter()
+                    .map(|(name, state)| {
+                        html!(
+                            r#"<div class="line"><em class="pill {}" translate="no">{} · {}</em><i class="lead"></i><form method="post" action="/services/restart" data-confirm="{}">{}<input type="hidden" name="service" value="{}"><button class="button small secondary" type="submit">Restart</button></form></div>"#,
+                            if state == "active" { "lime" } else { "red" },
+                            name,
+                            state,
+                            tr("Restart this service? What it serves is interrupted for a moment."),
+                            crate::views::csrf_field(rq),
+                            name
+                        )
+                    })
+                    .collect();
                 services_card = Some(html!(
                     r#"<section class="card">
         <div class="card-head"><h2>Services</h2></div>
-        <p class="pills">{}</p>
+        {}
       </section>"#,
                     pills
                 ));
@@ -175,5 +188,11 @@ pub fn register(r: &mut Routes) {
             activity_table(&log, user.is_admin)
         );
         rq.page("Dashboard", "dashboard", body)
+    });
+
+    post(r, "/services/restart", |rq| {
+        let service = crate::services::restart_service(rq.cx, &rq.actor(), &rq.f("service"))?;
+        rq.set_flash("ok", &format!("Restarting {service}. Its state here updates within a minute."))?;
+        Ok(crate::http::Resp::redirect("/"))
     });
 }

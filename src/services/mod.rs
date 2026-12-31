@@ -19,6 +19,19 @@ pub fn agent_health(cfg: &crate::config::Config) -> Option<(i64, Vec<(String, St
     services.sort();
     Some((report["at"].as_i64()?.checked_mul(1000)?, services))
 }
+/// Restart a service, for admins. Only one the agent reported: that is the list it accepts.
+pub fn restart_service(cx: Cx, actor: &Actor, service: &str) -> Res<String> {
+    if !actor.user.is_admin {
+        return crate::error::http(404, "Not found.");
+    }
+    let known = agent_health(&cx.app.cfg).is_some_and(|(_, services)| services.iter().any(|(name, _)| name == service));
+    if !known {
+        return crate::error::invalid("The server has not reported a service of that name.");
+    }
+    crate::provision::write_service_job(cx, service)?;
+    audit(cx, actor, "service.restart", Some(service))?;
+    Ok(service.to_string())
+}
 pub mod aliases;
 pub mod apps;
 pub mod certs;

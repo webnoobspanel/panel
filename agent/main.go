@@ -112,6 +112,7 @@ func (a *Agent) Pass() {
 	a.jobs("protect", a.protectJob)
 	a.jobs("apps", a.appJob)
 	a.jobs("certs", a.certJob)
+	a.jobs("services", a.serviceJob)
 	a.removed()
 	a.syncProtect()
 	a.pluginJobs()
@@ -128,15 +129,8 @@ func (a *Agent) health(now time.Time) {
 		return
 	}
 	a.healthAt = now
-	names := []string{"nginx", "mariadb", "postfix", "dovecot", "opendkim", "cron", "ssh"}
-	versions, _ := os.ReadDir(a.PHPDir)
-	for _, v := range versions {
-		if exists(filepath.Join(a.PHPDir, v.Name(), "fpm", "pool.d")) {
-			names = append(names, "php"+v.Name()+"-fpm")
-		}
-	}
 	services := map[string]string{}
-	for _, name := range names {
+	for _, name := range a.serviceNames() {
 		out, _ := run("", "systemctl", "is-active", name) // exits non-zero for anything but "active"; the word is what counts
 		state, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
 		if state == "" {
@@ -148,6 +142,38 @@ func (a *Agent) health(now time.Time) {
 	if err := writeAtomic(filepath.Join(a.StatusDir, "server.json"), raw, 0o644); err != nil {
 		log.Printf("status: %v", err)
 	}
+}
+
+// serviceNames are the services the panel shows and may restart.
+func (a *Agent) serviceNames() []string {
+	names := []string{"nginx", "mariadb", "postfix", "dovecot", "opendkim", "cron", "ssh"}
+	versions, _ := os.ReadDir(a.PHPDir)
+	for _, v := range versions {
+		if exists(filepath.Join(a.PHPDir, v.Name(), "fpm", "pool.d")) {
+			names = append(names, "php"+v.Name()+"-fpm")
+		}
+	}
+	return names
+}
+
+// serviceJob restarts one of those services for an admin.
+func (a *Agent) serviceJob(raw []byte) error {
+	var job struct{ Action, Service string }
+	if err := json.Unmarshal(raw, &job); err != nil {
+		return err
+	}
+	if job.Action != "restart" || !slices.Contains(a.serviceNames(), job.Service) {
+		return fmt.Errorf("cannot %q %q", job.Action, job.Service)
+	}
+	// nginx does not come back with a broken configuration, and every site would be down.
+	if job.Service == "nginx" {
+		if _, err := run("", "nginx", "-t"); err != nil {
+			return fmt.Errorf("nginx not restarted, its configuration has an error: %v", err)
+		}
+	}
+	_, err := run("", "systemctl", "restart", job.Service)
+	a.healthAt = time.Time{} // the panel sees the new state after this pass
+	return err
 }
 
 // usage measures once an hour how much disk each site takes, for the panel.
@@ -2032,7 +2058,7 @@ func (a *Agent) pluginJobs() {
 	for _, d := range dirs {
 		kind := d.Name()
 		switch kind {
-		case "nginx", "databases", "mail", "removed", "cron", "restore", "sftp", "forwards", "protect", "apps", "certs":
+		case "nginx", "databases", "mail", "removed", "cron", "restore", "sftp", "forwards", "protect", "apps", "certs", "services":
 			continue
 		}
 		if !d.IsDir() || !kindRe.MatchString(kind) || !exists(filepath.Join(a.Plugins, kind)) {

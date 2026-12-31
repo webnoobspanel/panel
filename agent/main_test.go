@@ -1275,3 +1275,31 @@ func TestOwnCertificate(t *testing.T) {
 		t.Error("removal of the site left the key, or took the admin's")
 	}
 }
+
+func TestRestartService(t *testing.T) {
+	fail := map[string]error{}
+	a, calls := setup(t, fail)
+	a.bad = map[string]string{}
+	a.healthAt = time.Now()
+	job := func(name, service string) string {
+		f := filepath.Join(a.Generated, "services", name)
+		put(t, f, []byte(`{"action":"restart","service":"`+service+`"}`))
+		a.jobs("services", a.serviceJob)
+		return f
+	}
+	if f := job("1.json", "php8.3-fpm"); exists(f) || exists(f+".failed") || !ran(calls, "systemctl restart php8.3-fpm") || !a.healthAt.IsZero() {
+		t.Fatalf("not restarted; ran %q", *calls)
+	}
+	// Only the services the panel shows, and nginx only when it would come back.
+	for _, bad := range []string{"sshd.socket", "php7.0-fpm", "nginx; reboot", "--now"} {
+		if f := job("2.json", bad); !exists(f + ".failed") {
+			t.Errorf("accepted %q", bad)
+		}
+		os.Remove(filepath.Join(a.Generated, "services", "2.json.failed"))
+	}
+	fail["nginx -t"] = errors.New("exit status 1")
+	*calls = nil
+	if f := job("3.json", "nginx"); !exists(f+".failed") || ran(calls, "systemctl restart") {
+		t.Errorf("nginx restarted with a broken configuration; ran %q", *calls)
+	}
+}

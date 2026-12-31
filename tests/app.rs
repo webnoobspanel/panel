@@ -769,9 +769,19 @@ fn admins_see_whether_the_agent_is_alive_and_which_services_run() {
     report(now - 600);
     assert!(root.get("/").text.contains("The agent stopped reporting."));
 
+    // An admin can restart a service the agent reported, and nothing else.
+    root.post("/services/restart", &[("service", "postfix")]);
+    root.post("/services/restart", &[("service", "sshd; reboot")]);
+    root.post("/services/restart", &[("service", "x")]);
+    let jobs = site.generated("services");
+    assert!(jobs.len() == 1 && jobs[0].1.contains(r#""action":"restart""#) && jobs[0].1.contains(r#""service":"postfix""#), "{jobs:?}");
+
     // None of this is a customer's business.
-    let page = site.login("alice").get("/").text;
+    let mut alice = site.login("alice");
+    let page = alice.get("/").text;
     assert!(!page.contains("The agent") && !page.contains("nginx · active"));
+    alice.post("/services/restart", &[("service", "postfix")]);
+    assert_eq!(site.generated("services").len(), 1);
 }
 
 #[test]

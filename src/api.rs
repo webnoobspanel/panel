@@ -106,6 +106,10 @@ pub fn routes() -> Router<ApiRoute> {
 
     // ---- users (admin) ----
     def!("GET", "/users", "List all users.", true, |c| ok(users::list(c.cx, c.actor)?.iter().map(users::serialize).collect()));
+    def!("POST", "/server/services/restart", "Restart a service. Body: service (a name from GET /server, agent.services). nginx is only restarted when its configuration is sound.", true, |c| {
+        let service = crate::services::restart_service(c.cx, c.actor, &v::s(c.body.get("service")))?;
+        ok(json!({ "queued": true, "service": service }))
+    });
     def!("POST", "/users", "Create a user. Body: username, email, role?, max_domains?, max_mailboxes?, max_databases?, disk_mb?, password?. Without a password, a temporary one is returned once.", true, |c| {
         let (row, password) = users::create(c.cx, c.actor, &c.body)?;
         let data = users::serialize(&row);
