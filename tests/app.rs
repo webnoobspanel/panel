@@ -1040,6 +1040,8 @@ fn a_customers_plan_limits_mailboxes_databases_and_web_space() {
     let r = alice.post("/domains", &[("name", "alice-two.com"), ("php_version", "8.3")]);
     assert!(said(&mut alice, r).contains("web space are used up"));
     assert_eq!(site.count("SELECT COUNT(*) FROM domains"), 1);
+    let r = alice.post(&format!("/domains/{id}/files/save"), &[("path", "a.txt"), ("contents", "still editable")]);
+    assert!(!said(&mut alice, r).contains("used up"));
     assert_eq!(alice.post(&format!("/domains/{id}/files/delete"), &[("path", "a.txt")]).status, 303);
 
     // Admins have no plan.

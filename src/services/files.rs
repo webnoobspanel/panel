@@ -42,7 +42,10 @@ pub fn write(cx: Cx, actor: &Actor, domain_id: i64, path: &str, contents: Option
         return http(400, "Pick a file.");
     }
     let Some(Value::String(contents)) = contents else { return invalid("contents must be a string.") };
-    super::plan::check_disk(cx, domain.user_id)?;
+    // Saving an existing file stays possible at the limit: it is how a customer repairs or empties one.
+    if create {
+        super::plan::check_disk(cx, domain.user_id)?;
+    }
     files::write_text(&docroot(&cx.app.cfg, &domain.name)?, &rel, &contents.replace("\r\n", "\n"), create)?;
     audit(cx, actor, if create { "file.create" } else { "file.save" }, Some(&format!("{}/{rel}", domain.name)))?;
     Ok((domain, rel))

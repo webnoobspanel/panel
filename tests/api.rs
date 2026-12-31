@@ -312,3 +312,17 @@ fn the_api_reference_page_is_generated_from_the_route_table() {
     assert!(!page.text.contains("/api/v1/users/:id/suspend"), "customers only see endpoints they can use");
     assert!(site.login("root").get("/api-reference").text.contains("/api/v1/users/:id/suspend"));
 }
+
+#[test]
+fn a_plan_change_over_the_api_takes_effect_at_once() {
+    let (site, admin) = setup();
+    let (user_id, domain_id) = dave(&site, &admin);
+    let user = format!("/users/{user_id}");
+    assert_eq!(call(&site, &admin, "PATCH", &user, Some(json!({ "max_databases": 5000 }))).status, 422);
+    let patched = call(&site, &admin, "PATCH", &user, Some(json!({ "max_databases": 0, "disk_mb": 250 })));
+    let data = &patched.json()["data"];
+    assert_eq!((data["max_domains"].as_i64(), data["max_mailboxes"].as_i64(), data["max_databases"].as_i64(), data["disk_mb"].as_i64()), (Some(2), Some(100), Some(0), Some(250)), "PATCH leaves other limits alone");
+    let refused = call(&site, &admin, "POST", "/databases", Some(json!({ "name": "shop", "owner_id": user_id, "domain_id": domain_id })));
+    assert_eq!(refused.status, 422, "{}", refused.text);
+    assert_eq!(site.count("SELECT COUNT(*) FROM databases"), 0);
+}

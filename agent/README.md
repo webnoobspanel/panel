@@ -214,6 +214,7 @@ has no pages for them yet:
 | DNS zones | Not managed. Customers keep DNS at their registrar (see the main README) |
 | FTP, SSH shell | SFTP only (see above); no plain FTP and no shell |
 | Backups off the machine | Backups stay on the same server; copy `/var/lib/webnoobs-agent/backups/` elsewhere yourself |
-| Firewall, fail2ban, statistics, webmail, spam filter | Install and configure on the host yourself |
+| Firewall, fail2ban, webmail, spam filter | Install and configure on the host yourself |
+| Statistics | Visitors, requests and bytes per day only; no referrers, pages or browsers |
 | App installers | WordPress only, and only the installation: updates happen inside WordPress |
 | Git deploy, Docker | None |
