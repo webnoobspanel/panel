@@ -459,6 +459,8 @@ func validateVhost(name, root string, conf []byte) (php string, ssl bool, err er
 	n := regexp.QuoteMeta(name)
 	limitRe := regexp.MustCompile(`^(client_max_body_size (8|32|64|128|256)m;|fastcgi_param PHP_ADMIN_VALUE "memory_limit=(128|256|512|1024)M";)$`)
 	phpRe := regexp.MustCompile(`^fastcgi_pass unix:/run/php/php([0-9]\.[0-9])-fpm-` + n + `\.sock;$`)
+	// A site that sends its visitors elsewhere: an address and nothing nginx would read as more.
+	redirectRe := regexp.MustCompile(`^location / \{ return 301 https?://([a-z0-9.-]+)(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?\$request_uri; \}$`)
 	allowed := map[string]bool{}
 	for _, l := range []string{
 		"server {", "}", "listen 80;", "listen [::]:80;", "return 503;",
@@ -516,6 +518,9 @@ func validateVhost(name, root string, conf []byte) (php string, ssl bool, err er
 			continue
 		}
 		if limitRe.MatchString(line) {
+			continue
+		}
+		if m := redirectRe.FindStringSubmatch(line); m != nil && validHostname(m[1]) {
 			continue
 		}
 		if !allowed[line] {

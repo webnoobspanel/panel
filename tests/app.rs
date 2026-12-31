@@ -1082,3 +1082,29 @@ fn an_own_certificate_reaches_the_agent_with_the_key_sealed() {
     assert_eq!(alice.post(&format!("{url}/delete"), &[]).status, 303);
     assert!(site.generated("certs")[1].1.contains(r#""action":"delete""#));
 }
+
+#[test]
+fn a_site_can_send_its_visitors_to_another_address() {
+    let site = site();
+    let id = with_alice_domain(&site);
+    let mut alice = site.login("alice");
+    let settings = format!("/domains/{id}/settings");
+    let conf = || fs::read_to_string(site.dir.join("generated/nginx/alice-shop.com.conf")).unwrap();
+    // Nothing that nginx could read as more than an address, and no loop.
+    for bad in ["example.org", "ftp://example.org", "https://example.org/a b", "https://example.org/$host", "https://example.org/x;}", "https://example.org/?q=1", "https://exa mple.org", "https://example.org:99999", "https://alice-shop.com", "https://www.alice-shop.com/shop"] {
+        alice.post(&settings, &[("php_version", "8.3"), ("redirect_to", bad)]);
+        assert_eq!(site.text("SELECT redirect_to FROM domains"), "", "{bad}");
+    }
+    assert!(!conf().contains("return 301"));
+
+    alice.post(&settings, &[("php_version", "8.3"), ("redirect_to", "https://Example.org:8443/shop/")]);
+    assert_eq!(site.text("SELECT redirect_to FROM domains"), "https://example.org:8443/shop");
+    assert!(conf().contains("location / { return 301 https://example.org:8443/shop$request_uri; }") && !conf().contains("fastcgi_pass"), "{}", conf());
+    assert!(alice.get(&format!("/domains/{id}")).text.contains(r#"name="redirect_to" value="https://example.org:8443/shop""#));
+    // The site cannot also answer to the name it redirects to.
+    alice.post(&format!("/domains/{id}/aliases"), &[("name", "example.org")]);
+    assert_eq!(site.count("SELECT COUNT(*) FROM domain_aliases"), 0);
+
+    alice.post(&settings, &[("php_version", "8.3"), ("redirect_to", "")]);
+    assert!(conf().contains("fastcgi_pass") && !conf().contains("return 301"));
+}

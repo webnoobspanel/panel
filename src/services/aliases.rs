@@ -50,6 +50,9 @@ pub fn create(cx: Cx, actor: &Actor, domain_id: i64, input: &Input) -> Res<(Doma
     let domain = writable_domain_for(cx, &actor.user, domain_id)?;
     let name = v::domain_name(&v::s(input.get("name")))?;
     check_free(cx, &name)?;
+    if domain.redirect_to.split("://").nth(1).is_some_and(|rest| { let host = rest.split(['/', ':']).next().unwrap_or_default(); host == name || host == format!("www.{name}") }) {
+        return invalid("The site redirects to that name, so it cannot also answer to it.");
+    }
     if db::count(cx.db, "SELECT COUNT(*) FROM domain_aliases WHERE domain_id = ?", [domain.id])? >= MAX_ALIASES {
         return invalid(format!("A site can have at most {MAX_ALIASES} aliases."));
     }

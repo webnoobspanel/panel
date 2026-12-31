@@ -82,6 +82,16 @@ const HTTP_REDIRECT: &str = r#"    location /.well-known/acme-challenge/ { root 
 }
 "#;
 
+/// Instead of LOCATIONS when the site only sends its visitors elsewhere. Certificates still renew.
+const REDIRECT: &str = r#"
+    access_log /var/log/nginx/wn-@NAME@.access.log;
+    error_log /var/log/nginx/wn-@NAME@.error.log;
+
+    location /.well-known/acme-challenge/ { root @ROOT@; }
+    location / { return 301 @TARGET@$request_uri; }
+}
+"#;
+
 const HTTPS_HEAD: &str = r#"
 server {
     listen 443 ssl;
@@ -104,6 +114,8 @@ pub struct Vhost<'a> {
     pub php_memory_mb: i64,
     /// More names for the same site; each also answers with "www.".
     pub aliases: &'a [String],
+    /// Send visitors here instead of serving files: scheme, host and optional path, as services::domains checked it. Empty = off.
+    pub redirect_to: &'a str,
 }
 
 /// The agent accepts exactly the lines this function can produce
@@ -118,14 +130,15 @@ pub fn nginx_config(cfg: &Config, d: &Vhost) -> Res<String> {
     if d.suspended {
         out.push_str("    return 503;\n}\n");
     } else {
+        let body = if d.redirect_to.is_empty() { LOCATIONS } else { REDIRECT };
         if d.ssl_enabled && d.force_https {
             out.push_str(HTTP_REDIRECT);
         } else {
-            out.push_str(LOCATIONS);
+            out.push_str(body);
         }
         if d.ssl_enabled {
             out.push_str(HTTPS_HEAD);
-            out.push_str(LOCATIONS);
+            out.push_str(body);
         }
     }
     let upload = if UPLOAD_MB.contains(&d.upload_mb) { d.upload_mb } else { 32 };
@@ -135,20 +148,20 @@ pub fn nginx_config(cfg: &Config, d: &Vhost) -> Res<String> {
         let alias = hostname(alias)?;
         aliases.push_str(&format!(" {alias} www.{alias}"));
     }
-    Ok(out.replace("@ALIASES@", &aliases).replace("@NAME@", &name).replace("@ROOT@", &root).replace("@PHP@", php).replace("@UPLOAD@", &upload.to_string()).replace("@MEMORY@", &memory.to_string()))
+    Ok(out.replace("@TARGET@", d.redirect_to).replace("@ALIASES@", &aliases).replace("@NAME@", &name).replace("@ROOT@", &root).replace("@PHP@", php).replace("@UPLOAD@", &upload.to_string()).replace("@MEMORY@", &memory.to_string()))
 }
 
 pub fn sync_domain(cx: Cx, domain_id: i64) -> Res<()> {
     let row = db::one(
         cx.db,
-        "SELECT d.name, d.php_version, d.ssl_enabled, d.force_https, d.status, u.disabled, d.upload_mb, d.php_memory_mb FROM domains d JOIN users u ON u.id = d.user_id WHERE d.id = ?",
+        "SELECT d.name, d.php_version, d.ssl_enabled, d.force_https, d.status, u.disabled, d.upload_mb, d.php_memory_mb, d.redirect_to FROM domains d JOIN users u ON u.id = d.user_id WHERE d.id = ?",
         [domain_id],
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, r.get::<_, bool>(3)?, r.get::<_, String>(4)?, r.get::<_, bool>(5)?, r.get::<_, i64>(6)?, r.get::<_, i64>(7)?)),
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, r.get::<_, bool>(3)?, r.get::<_, String>(4)?, r.get::<_, bool>(5)?, r.get::<_, i64>(6)?, r.get::<_, i64>(7)?, r.get::<_, String>(8)?)),
     )?;
-    let Some((name, php, ssl, force, status, owner_suspended, upload_mb, php_memory_mb)) = row else { return Ok(()) };
+    let Some((name, php, ssl, force, status, owner_suspended, upload_mb, php_memory_mb, redirect_to)) = row else { return Ok(()) };
     // A suspended account takes all of its sites offline without touching each domain's own status.
     let aliases = db::all(cx.db, "SELECT name FROM domain_aliases WHERE domain_id = ? ORDER BY name", [domain_id], |r| r.get::<_, String>(0))?;
-    let vhost = Vhost { name: &name, php_version: &php, ssl_enabled: ssl, force_https: force, suspended: owner_suspended || status == "suspended", upload_mb, php_memory_mb, aliases: &aliases };
+    let vhost = Vhost { name: &name, php_version: &php, ssl_enabled: ssl, force_https: force, suspended: owner_suspended || status == "suspended", upload_mb, php_memory_mb, aliases: &aliases, redirect_to: &redirect_to };
     let conf = nginx_config(&cx.app.cfg, &vhost)?;
     let generated = &cx.app.cfg.generated_dir;
     write_atomic(&generated.join("nginx").join(format!("{}.conf", hostname(&name)?)), &conf)?;

@@ -136,7 +136,7 @@ pub fn routes() -> Router<ApiRoute> {
         created(domains::serialize(c.cx, &domains::create(c.cx, c.actor, &c.body)?)?)
     });
     def!("GET", "/domains/:id", "Get a domain.", false, |c| ok(domains::serialize(c.cx, &domains::get(c.cx, c.actor, c.id("id"))?)?));
-    def!("PATCH", "/domains/:id", "Update php_version, ssl_enabled, force_https, upload_mb (8, 32, 64, 128, 256), php_memory_mb (128, 256, 512, 1024).", false, |c| {
+    def!("PATCH", "/domains/:id", "Update php_version, ssl_enabled, force_https, upload_mb (8, 32, 64, 128, 256), php_memory_mb (128, 256, 512, 1024), redirect_to (send every visitor to this address instead of serving the site; empty string turns it off).", false, |c| {
         ok(domains::serialize(c.cx, &domains::update(c.cx, c.actor, c.id("id"), &c.body)?)?)
     });
     def!("POST", "/domains/:id/suspend", "Suspend one domain (site returns 503).", true, |c| {

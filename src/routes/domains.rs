@@ -381,6 +381,10 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
             </label>
             <label class="check"><input type="checkbox" name="ssl_enabled"{}> Serve over HTTPS (Let’s Encrypt)</label>
             <label class="check"><input type="checkbox" name="force_https"{}> Redirect all HTTP traffic to HTTPS</label>
+            <label>Send visitors to another address
+              <input name="redirect_to" value="{}" maxlength="500" class="mono" placeholder="https://example.org" autocapitalize="none" spellcheck="false">
+            </label>
+            <p class="hint">Leave empty to serve this site’s own files. With an address, every visitor is sent there (301) with the path they asked for, and the files and PHP of this site are not served.</p>
             <div class="actions"><button class="button primary" type="submit">Save settings</button></div>
           </fieldset>
         </form>
@@ -415,6 +419,7 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
         mb_options(&crate::config::PHP_MEMORY_MB, domain.php_memory_mb),
         on(domain.ssl_enabled, " checked"),
         on(domain.force_https, " checked"),
+        domain.redirect_to,
         on_server,
         docroot(&rq.cx.app.cfg, &domain.name)?.display().to_string(),
         domains::disk_bytes(rq.cx, &domain).map(crate::sys::format_bytes).unwrap_or_else(|| "—".into()),
@@ -496,6 +501,7 @@ pub fn register(r: &mut Routes) {
         }
         input.insert("ssl_enabled".into(), json!(rq.f("ssl_enabled") == "on"));
         input.insert("force_https".into(), json!(rq.f("force_https") == "on"));
+        input.insert("redirect_to".into(), json!(rq.f("redirect_to")));
         domains::update(rq.cx, &rq.actor(), rq.id("id"), &input)?;
         rq.set_flash("ok", "Settings saved. The config agent picks the change up within a minute.")?;
         Ok(Resp::redirect(&format!("/domains/{}", rq.id("id"))))

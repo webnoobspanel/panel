@@ -220,6 +220,10 @@ if [ -f /panel ]; then
   check "panel: the customer's own certificate is served"                   'served | grep -q Own-CA && [ "$(api GET /domains/$ID/certificate | jq -r .data.installed)" = true ] && [ ! -e /etc/letsencrypt/renewal/$D.conf ] && [ "$(stat -c %a /etc/letsencrypt/live/$D/privkey.pem)" = 600 ]'
   api DELETE /domains/$ID/certificate >/dev/null; agent
   check "panel: removing it brings the Let's Encrypt certificate back"      '! served | grep -q Own-CA && [ -e /etc/letsencrypt/renewal/$D.conf ] && [ "$(api GET /domains/$ID/certificate | jq -r .data.installed)" = false ] && [ "$(curl -sk --resolve $D:443:127.0.0.1 https://$D/)" = "from-panel $W" ]'
+  api PATCH /domains/$ID '{"redirect_to":"https://example.org/new/"}' >/dev/null; agent
+  check "panel: a redirected site sends visitors on with their path"        '[ "$(curl -sk -o /dev/null -w "%{http_code} %{redirect_url}" --resolve $D:443:127.0.0.1 "https://$D/a/b?c=1")" = "301 https://example.org/new/a/b?c=1" ]'
+  api PATCH /domains/$ID '{"redirect_to":""}' >/dev/null; agent
+  check "panel: without the redirect the site serves its files again"       '[ "$(curl -sk --resolve $D:443:127.0.0.1 https://$D/)" = "from-panel $W" ]'
   check "panel: the statistics count today's visits"                        '[ "$(api GET /domains/$ID/stats | jq -r ".data[0].day")" = "$DAY" ] && [ "$(api GET /domains/$ID/stats | jq -r ".data[0].hits")" -ge 1 ]'
   check "panel: the site's access log arrives"                              'api GET /domains/$ID/logs | jq -r .data.access | grep -q "GET / "'
   check "panel: the dashboard data shows the agent and nginx as running"    '[ "$(api GET /server | jq -r .data.agent.services.nginx)" = active ]'

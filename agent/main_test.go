@@ -128,7 +128,7 @@ func TestValidateVhost(t *testing.T) {
 	for file, want := range map[string]struct {
 		php string
 		ssl bool
-	}{"plain.conf": {"8.3", false}, "aliases.conf": {"8.3", false}, "ssl.conf": {"8.2", true}, "force-https.conf": {"8.4", true}, "suspended.conf": {"", false}} {
+	}{"plain.conf": {"8.3", false}, "aliases.conf": {"8.3", false}, "ssl.conf": {"8.2", true}, "force-https.conf": {"8.4", true}, "suspended.conf": {"", false}, "redirect.conf": {"", true}} {
 		php, ssl, err := validateVhost("example.com", root, golden(t, file))
 		if err != nil || php != want.php || ssl != want.ssl {
 			t.Errorf("%s: php=%q ssl=%v err=%v", file, php, ssl, err)
@@ -144,6 +144,9 @@ func TestValidateVhost(t *testing.T) {
 		strings.Replace(plain, "www.example.com;", "www.example.com *.example.net;", 1),
 		strings.Replace(string(golden(t, "ssl.conf")), "www.example.com;", "www.example.com example.net;", 1), // the HTTPS block would answer to other names
 		strings.Replace(plain, "php8.3-fpm-example.com.sock", "php8.3-fpm-other.com.sock", 1),
+		strings.Replace(string(golden(t, "redirect.conf")), "https://example.org/shop$request_uri", "https://example.org/shop$request_uri; } location /x { alias /etc/", 1),
+		strings.Replace(string(golden(t, "redirect.conf")), "https://example.org/shop$request_uri", "https://example.org/$document_root$request_uri", 1),
+		strings.Replace(string(golden(t, "redirect.conf")), "https://example.org/shop$request_uri", "https://-/shop$request_uri", 1),
 		plain + "server { listen 80; server_name x.example; location / { proxy_pass http://127.0.0.1:1; } }\n",
 	} {
 		if _, _, err := validateVhost("example.com", root, []byte(evil)); err == nil {

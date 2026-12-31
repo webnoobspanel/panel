@@ -22,6 +22,8 @@ pub struct Domain {
     pub sftp_enabled: bool,
     pub upload_mb: i64,
     pub php_memory_mb: i64,
+    /// Where visitors are sent instead of seeing the site's files; empty = nowhere.
+    pub redirect_to: String,
     pub created_at: i64,
     pub owner: String,
     pub mailbox_count: Option<i64>,
@@ -45,6 +47,7 @@ fn map(r: &Row) -> rusqlite::Result<Domain> {
         sftp_enabled: r.get("sftp_enabled")?,
         upload_mb: r.get("upload_mb")?,
         php_memory_mb: r.get("php_memory_mb")?,
+        redirect_to: r.get("redirect_to")?,
         created_at: r.get("created_at")?,
         owner: r.get("owner")?,
         mailbox_count: r.get("mailbox_count").ok(),
@@ -179,6 +182,7 @@ pub fn serialize(cx: Cx, d: &Domain) -> Res<Value> {
         "status": d.status,
         "upload_mb": d.upload_mb,
         "php_memory_mb": d.php_memory_mb,
+        "redirect_to": (!d.redirect_to.is_empty()).then_some(&d.redirect_to),
         "docroot": docroot(&cx.app.cfg, &d.name)?.display().to_string(),
         "server_ip": cx.app.cfg.server_ip,
         "created_at": iso(d.created_at),
@@ -240,6 +244,29 @@ pub fn create(cx: Cx, actor: &Actor, input: &Input) -> Res<Domain> {
     domain_for(cx, user, id)
 }
 
+/// Where a site may send its visitors: http(s)://host[:port][/path], nothing nginx could read as more
+/// than an address (the agent accepts exactly this shape), and not one of the site's own names.
+fn redirect_target(cx: Cx, domain: &Domain, raw: &str) -> Res<String> {
+    let raw = raw.trim().trim_end_matches('/');
+    if raw.is_empty() {
+        return Ok(String::new());
+    }
+    let bad = || crate::error::Error::new(422, "A redirect needs an address such as https://example.org or https://example.org/shop, without ? or #.");
+    let (scheme, rest) = raw.split_once("://").filter(|(s, _)| *s == "http" || *s == "https").ok_or_else(bad)?;
+    let (authority, path) = rest.find('/').map_or((rest, ""), |i| rest.split_at(i));
+    let (host, port) = authority.split_once(':').map_or((authority, None), |(h, p)| (h, Some(p)));
+    let host = v::hostname(host).map_err(|_| bad())?;
+    if port.is_some_and(|p| p.is_empty() || p.len() > 5 || p.parse::<u16>().map_or(true, |n| n == 0)) || raw.len() > 500 || !path.chars().all(|c| c.is_ascii_alphanumeric() || "._~/-".contains(c)) {
+        return Err(bad());
+    }
+    let mut own = db::all(cx.db, "SELECT name FROM domain_aliases WHERE domain_id = ?", [domain.id], |r| r.get::<_, String>(0))?;
+    own.push(domain.name.clone());
+    if own.iter().any(|n| *n == host || format!("www.{n}") == host) {
+        return invalid("A site cannot redirect to itself.");
+    }
+    Ok(format!("{scheme}://{host}{}{path}", port.map(|p| format!(":{p}")).unwrap_or_default()))
+}
+
 /// Partial update: only the fields present in `input` change.
 pub fn update(cx: Cx, actor: &Actor, id: i64, input: &Input) -> Res<Domain> {
     let domain = writable_domain_for(cx, &actor.user, id)?;
@@ -255,9 +282,10 @@ pub fn update(cx: Cx, actor: &Actor, id: i64, input: &Input) -> Res<Domain> {
     };
     let upload = pick("upload_mb", &crate::config::UPLOAD_MB, domain.upload_mb)?;
     let memory = pick("php_memory_mb", &crate::config::PHP_MEMORY_MB, domain.php_memory_mb)?;
-    db::exec(cx.db, "UPDATE domains SET php_version = ?, ssl_enabled = ?, force_https = ?, upload_mb = ?, php_memory_mb = ? WHERE id = ?", params![php, ssl, force, upload, memory, domain.id])?;
+    let redirect = if v::has(input, "redirect_to") { redirect_target(cx, &domain, &v::s(input.get("redirect_to")))? } else { domain.redirect_to.clone() };
+    db::exec(cx.db, "UPDATE domains SET php_version = ?, ssl_enabled = ?, force_https = ?, upload_mb = ?, php_memory_mb = ?, redirect_to = ? WHERE id = ?", params![php, ssl, force, upload, memory, redirect, domain.id])?;
     sync_domain(cx, domain.id)?;
-    audit(cx, actor, "domain.settings", Some(&format!("{} php={php} ssl={} force_https={}", domain.name, ssl as u8, force as u8)))?;
+    audit(cx, actor, "domain.settings", Some(&format!("{} php={php} ssl={} force_https={} redirect={redirect}", domain.name, ssl as u8, force as u8)))?;
     domain_for(cx, &actor.user, id)
 }
 
