@@ -236,6 +236,12 @@ fn file_manager_traversal_is_refused_normal_edits_work() {
     assert!(docroot.join("assets/main.css").exists() && !docroot.join("assets/site.css").exists());
     alice.post(&format!("/domains/{id}/files/rename"), &[("path", "assets"), ("name", "static")]);
     assert!(docroot.join("static/main.css").exists());
+    // The editor refuses a file that is not text.
+    std::fs::write(docroot.join("logo.bin"), [0x89, 0, 1]).unwrap();
+    let bin = alice.get(&format!("/domains/{id}/files/edit?path=logo.bin"));
+    assert_eq!(bin.status, 400);
+    assert!(bin.text.contains("Binary files cannot be edited"));
+    std::fs::remove_file(docroot.join("logo.bin")).unwrap();
     for bad in ["../../escaped", "a/b", "hello.php", ""] {
         alice.post(&format!("/domains/{id}/files/rename"), &[("path", "static"), ("name", bad)]);
         assert!(docroot.join("static/main.css").exists(), "renamed to {bad:?}");
