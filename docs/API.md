@@ -98,7 +98,7 @@ Email the customer the temporary password (they must change it at first sign-in)
 | GET, POST | `/domains` | `?owner_id=` filter (admin). POST: `name`, `php_version?`, `owner_id?` (admin) |
 | GET, PATCH, DELETE | `/domains/:id` | PATCH: `php_version`, `ssl_enabled`, `force_https`, `upload_mb` (8, 32, 64, 128, 256), `php_memory_mb` (128, 256, 512, 1024), `php_seconds` (longest PHP request: 30, 60, 120, 300), `php_display_errors` (show PHP errors to visitors), `error_pages` (serve the site's own `404.html` and `50x.html` from the web root), `redirect_to` (`https://host[/path]`: every visitor gets a 301 there with the path they asked for, the site's files are not served; `""` turns it off). `disk_bytes` (measured hourly by the agent, `null` until then), `agent_state` in the answer: `applied`, `failed` or `pending`. `blocked_ips`: list of IP addresses or networks (CIDR, up to 50) whose visitors get 403 from the site; `[]` lifts the block. `offline`: `true` takes the site offline (503 for visitors) until set to `false`; the owner can do this, unlike suspending |
 | POST | `/domains/:id/suspend`, `/unsuspend` | admin |
-| GET, POST | `/domains/:id/mailboxes` | POST: `local_part`, `password`, `quota_mb?` |
+| GET, POST | `/domains/:id/mailboxes` | GET: each with `used_bytes` (the server's hourly figure, `null` until measured). POST: `local_part`, `password`, `quota_mb?` |
 | GET, POST | `/domains/:id/forwards` | POST: `local_part` (`*` = catch-all), `destination` |
 | DELETE | `/domains/:id/forwards/:forwardId` | |
 | POST | `/domains/:id/wordpress` | Installs WordPress into an empty site. Body: `title`, `admin_user`, `admin_email`. Creates the database; `admin_password` is returned once. Poll `app.state` on the domain: `installed` or `failed` |

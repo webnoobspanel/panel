@@ -284,7 +284,7 @@ pub fn routes() -> Router<ApiRoute> {
     // ---- mailboxes ----
     def!("GET", "/domains/:id/mailboxes", "List mailboxes of a domain.", false, |c| {
         let (domain, boxes) = mailboxes::list(c.cx, c.actor, c.id("id"))?;
-        ok(boxes.iter().map(|b| mailboxes::serialize(b, &domain)).collect())
+        ok(boxes.iter().map(|b| with(mailboxes::serialize(b, &domain), "used_bytes", mailboxes::used_bytes(c.cx, &format!("{}@{}", b.local_part, domain.name)))).collect())
     });
     def!("POST", "/domains/:id/mailboxes", "Create a mailbox. Body: local_part, password, quota_mb?.", false, |c| {
         let (domain, mailbox) = mailboxes::create(c.cx, c.actor, c.id("id"), &c.body)?;

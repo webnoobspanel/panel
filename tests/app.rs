@@ -1289,6 +1289,8 @@ fn a_mailbox_can_answer_by_itself_while_its_owner_is_away() {
     assert!(page.contains("1.0 GB") && !page.contains("almost full"), "{page}");
     fs::write(site.dir.join("status/usage.json"), r#"{"at":1,"kb":{},"mail_kb":{"hello@alice-shop.com":1900000}}"#).unwrap();
     assert!(alice.get(&format!("/domains/{id}/mail")).text.contains("almost full"));
+    let token = alice.api_token(&password_of("alice"), &[]).unwrap();
+    assert!(api(&site, Some(&token), "GET", &format!("/domains/{id}/mailboxes"), None, &[]).text.contains(r#""used_bytes":1945600000"#));
     assert!(site.generated("mail").iter().any(|j| j.1.contains(r#""action":"set""#) && j.1.contains(r#""quota_mb":2048"#) && j.1.contains(r#""password":null"#)));
     assert!(site.generated("mail").iter().any(|j| j.1.contains(r#""action":"autoreply""#) && j.1.contains(r#""text":"""#)));
 }
