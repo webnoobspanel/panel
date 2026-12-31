@@ -4,6 +4,14 @@
 
 A self-hosted hosting control panel for domains, mail, databases and files, styled after [webnoobs.com](https://webnoobs.com).
 
+> **Status: under active development. Not production-ready.** Use it in development, testing and
+> evaluation environments only. Do not run live billing, real customer data or live hosting on
+> it. Features, APIs and data formats may still change, there is no tagged release, and it has
+> had no independent security review.
+
+The billing side, WNHMS (WebNoobs Hosting Management System), is
+[webnoobspanel/wnhms](https://github.com/webnoobspanel/wnhms).
+
 **Panel Licensing Eliminated. Server Kept.**
 
 - One static Rust binary: SQLite, the stylesheet, fonts and translations are compiled in. Nothing to install on the server besides the binary.
@@ -162,7 +170,7 @@ Not translated: the audit log's action codes (`login.success`), dates (ISO forma
 
 The schema is versioned (`PRAGMA user_version`). On start, the panel applies any pending migrations from `migrations/` in order, each in its own transaction. It refuses to start against a database newer than the code. Released migrations are never edited; changes go in a new one.
 
-## Known limits (read before production)
+## Known limits
 
 - **Run behind a TLS reverse proxy** (nginx, Caddy). The panel itself only speaks plain HTTP and has no slow-request timeouts of its own; the proxy provides both. Set `PANEL_TRUST_PROXY=1` and `PANEL_ORIGIN`, and make sure the proxy *overwrites* `X-Forwarded-For`. Allow request bodies of 33 MB there (nginx: `client_max_body_size 33m;`), or uploads in the file manager stop at the proxy's own limit.
 - **One request at a time** touches the database (a single SQLite connection). Fine for a panel; not built for hundreds of concurrent users.
