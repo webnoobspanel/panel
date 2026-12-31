@@ -76,6 +76,7 @@ Email the customer the temporary password (they must change it at first sign-in)
 | GET | `/me` | token's user |
 | GET, POST | `/domains/:id/cron` | Scheduled tasks. POST: `schedule` (five cron fields), `command` (one line, no `%`) |
 | DELETE | `/domains/:id/cron/:jobId` | |
+| PUT | `/domains/:id/sftp/keys` | `keys`: public SSH keys, one per line (at most 10; empty removes them). They sign in while SFTP is on; the domain lists them as `sftp_keys` |
 | POST, DELETE | `/domains/:id/sftp` | POST turns SFTP on or replaces the password (`sftp_password`, returned once); DELETE turns it off |
 | GET | `/databases/:id/backups` | Days a nightly dump of the database exists for |
 | POST | `/databases/:id/backups/restore` | `day` (`YYYY-MM-DD`). Replaces the tables in the dump |

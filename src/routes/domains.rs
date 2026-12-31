@@ -188,11 +188,23 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
           <dt>User</dt><dd class="mono">{}</dd>
         </dl>
         {}
+        {}
       </section>"#,
         if domain.sftp_enabled { html!(r#"<em class="pill lime">on</em>"#) } else { html!(r#"<em class="pill">off</em>"#) },
         domain.name,
         sftp_user,
-        sftp_buttons
+        sftp_buttons,
+        (!locked).then(|| html!(
+            r#"<form method="post" action="{}/sftp/keys" class="form" id="sftp-keys">
+          {}
+          <label>SSH keys <textarea name="keys" rows="3" class="mono" spellcheck="false" autocomplete="off" placeholder="ssh-ed25519 AAAA… name">{}</textarea>
+            <small>Public keys, one per line. They sign in instead of the password while SFTP is on.</small></label>
+          <div class="actions"><button class="button secondary" type="submit">Save keys</button></div>
+        </form>"#,
+            base,
+            csrf_field(rq),
+            domain.sftp_keys
+        ))
     );
 
     let wp_state = match apps::status(rq.cx, &domain) {
@@ -655,6 +667,12 @@ pub fn register(r: &mut Routes) {
         protect::remove(rq.cx, &rq.actor(), rq.id("id"), rq.id("dirId"))?;
         rq.set_flash("ok", "The folder is open again.")?;
         Ok(Resp::redirect(&format!("/domains/{}#protected", rq.id("id"))))
+    });
+
+    post(r, "/domains/:id/sftp/keys", |rq| {
+        let domain = domains::sftp_keys(rq.cx, &rq.actor(), rq.id("id"), &rq.f("keys"))?;
+        rq.set_flash("ok", "SSH keys saved.")?;
+        Ok(Resp::redirect(&format!("/domains/{}#sftp-keys", domain.id)))
     });
 
     post(r, "/domains/:id/sftp/disable", |rq| {

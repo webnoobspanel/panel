@@ -3,7 +3,7 @@ use crate::config::{DEFAULT_PHP, PHP_VERSIONS};
 use crate::crypto::{generate_password, sha256};
 use crate::db;
 use crate::error::{http, invalid, Res};
-use crate::provision::{create_docroot, docroot, remove_domain_config, sync_domain, write_mail_job, write_sftp_job};
+use crate::provision::{create_docroot, docroot, remove_domain_config, sync_domain, write_mail_job, write_sftp_job, write_sftp_keys_job};
 use crate::session::User;
 use crate::sys::{iso, now};
 use crate::validate::{self as v, Input};
@@ -20,6 +20,7 @@ pub struct Domain {
     pub force_https: bool,
     pub status: String,
     pub sftp_enabled: bool,
+    pub sftp_keys: String,
     pub upload_mb: i64,
     pub php_memory_mb: i64,
     pub php_seconds: i64,
@@ -52,6 +53,7 @@ fn map(r: &Row) -> rusqlite::Result<Domain> {
         force_https: r.get("force_https")?,
         status: r.get("status")?,
         sftp_enabled: r.get("sftp_enabled")?,
+        sftp_keys: r.get("sftp_keys")?,
         upload_mb: r.get("upload_mb")?,
         php_memory_mb: r.get("php_memory_mb")?,
         php_seconds: r.get("php_seconds")?,
@@ -174,6 +176,16 @@ pub fn sftp_enable(cx: Cx, actor: &Actor, id: i64) -> Res<(Domain, String)> {
     Ok((domain_for(cx, &actor.user, id)?, password))
 }
 
+/// Replaces the public SSH keys of the site's SFTP login. They sign in while SFTP is on.
+pub fn sftp_keys(cx: Cx, actor: &Actor, id: i64, text: &str) -> Res<Domain> {
+    let domain = writable_domain_for(cx, &actor.user, id)?;
+    let keys = v::ssh_keys(text)?;
+    db::exec(cx.db, "UPDATE domains SET sftp_keys = ? WHERE id = ?", params![keys.join("\n"), domain.id])?;
+    write_sftp_keys_job(cx, &domain.name, &keys)?;
+    audit(cx, actor, "sftp.keys", Some(&format!("{} ({})", domain.name, keys.len())))?;
+    domain_for(cx, &actor.user, id)
+}
+
 pub fn sftp_disable(cx: Cx, actor: &Actor, id: i64) -> Res<Domain> {
     let domain = writable_domain_for(cx, &actor.user, id)?;
     db::exec(cx.db, "UPDATE domains SET sftp_enabled = 0 WHERE id = ?", [domain.id])?;
@@ -207,6 +219,7 @@ pub fn serialize(cx: Cx, d: &Domain) -> Res<Value> {
         "disk_bytes": disk_bytes(cx, d),
         "sftp_enabled": d.sftp_enabled,
         "sftp_user": site_user(&d.name),
+        "sftp_keys": d.sftp_keys.lines().collect::<Vec<_>>(),
         "dkim_record": dkim_record(cx, d),
         "app": super::apps::status(cx, d).map(|(state, _)| json!({ "name": "wordpress", "state": state })),
     });

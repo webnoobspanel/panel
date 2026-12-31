@@ -36,7 +36,7 @@ from the repository root.
 | `services/*.json` | `restart` of one of the services the agent reports (`systemctl restart`); nginx only after `nginx -t` passes |
 | `certs/*.json` | `set`: checks that the certificate (PEM chain) and the sealed private key belong together, name the site and are in date, then writes them where the vhost expects the Let's Encrypt ones (`live/<domain>/`, key 0600), marks them with `webnoobs-own`, removes certbot's renewal file and reloads nginx; a failing `nginx -t` puts everything back. `delete`: removes them and, for an HTTPS site, asks certbot for a certificate in the same step; if that fails the customer's stays. Result in `status/certs/<domain>.json`. Nothing renews such a certificate |
 | `apps/*.json` | `wordpress`: downloads WordPress (`-wordpress-url`, checked against its `.sha1`), writes `wp-config.php` for the database named in the job and creates the admin account, all as the site's own account in a staging folder; the files move into the web root only when that worked. Refused unless the web root is empty apart from `index.html`. Needs `curl`, `runuser` and `php<version>` (the CLI) on the host. The outcome goes to `status/apps/<domain>.json` |
-| `sftp/*.json` | `set` gives the site's account a password (sealed by the panel) and adds it to the group `webnoobs-sftp`; `disable` locks it again. The account never gets a shell |
+| `sftp/*.json` | `set` gives the site's account a password (sealed by the panel) and adds it to the group `webnoobs-sftp`; `disable` locks it again; `keys` writes the whole list of public SSH keys for the account (plain key lines only, no options), which sign in while SFTP is on. The account never gets a shell |
 | `restore/*.json` | Puts a site's files back from the nightly backup of the requested day. The current files are set aside and come back if unpacking fails. With `"database"` instead of `"domain"`: loads that database's dump of the day back into it (its tables are replaced, tables created since stay). Mail is not touched |
 | (nothing, once a minute) | Reports that it is alive and the systemd state of nginx, MariaDB, Postfix, Dovecot, OpenDKIM, cron, ssh and each PHP-FPM, for the admin's dashboard |
 | (nothing, once an hour) | Measures each site's folder with `du` and reports the sizes to the panel |
@@ -138,12 +138,14 @@ mailbox of a new domain, or install the hook plugin `plugins/on-mail-set`, which
 
 ## SFTP wiring (once)
 
-The agent only sets passwords and group membership. Tell sshd what members of
+The agent only sets passwords, group membership and the public keys (in files of
+root's under `-sftp-keys-dir`, so a customer cannot add options to a key). Tell sshd what members of
 that group may do, in `/etc/ssh/sshd_config.d/webnoobs.conf`, then `systemctl reload ssh`:
 
 ```
 Match Group webnoobs-sftp
     PasswordAuthentication yes
+    AuthorizedKeysFile /etc/webnoobs/sftp-keys/%u
     ForceCommand internal-sftp -d %d
     AllowTcpForwarding no
     X11Forwarding no

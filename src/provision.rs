@@ -335,6 +335,12 @@ pub fn write_forwards(cx: Cx, domain: &str, forwards: &[(String, String)]) -> Re
     write_atomic(&file, &format!("{}\n", json!({ "forwards": list })))
 }
 
+/// Hands the agent the whole list of public SSH keys for the site's SFTP login.
+pub fn write_sftp_keys_job(cx: Cx, domain: &str, keys: &[String]) -> Res<()> {
+    let name = hostname(domain)?;
+    write_job(cx, "sftp", &format!("keys-{name}"), json!({ "action": "keys", "domain": name, "keys": keys, "at": iso(now()) }))
+}
+
 /// Sets the SFTP password of the site's account (sealed), or with None turns SFTP off.
 pub fn write_sftp_job(cx: Cx, domain: &str, password: Option<&str>) -> Res<()> {
     let name = hostname(domain)?;

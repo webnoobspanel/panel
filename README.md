@@ -26,7 +26,7 @@ cargo test                                                         # unit, end-t
 | Mail | Mailboxes with quotas and the space each one uses, password reset, automatic reply (out of office), forwards, DKIM key per domain with the DNS records to add |
 | WordPress | One click installs the current WordPress into an empty site, with its database and admin account |
 | Certificates | Let's Encrypt by itself for every HTTPS site, or a certificate of your own per site (checked before it is installed; the panel shows its expiry and the names of the site it does not cover) |
-| SFTP | Per-site SFTP login, password shown once, off by default |
+| SFTP | Per-site SFTP login, password shown once, off by default; public SSH keys to sign in without the password |
 | Protected folders | A login in front of a folder or the whole site (HTTP basic auth) |
 | Backups | Nightly copy of each site's files and all databases, and a backup of a site or a database on request; restore a site's files or a single database from the panel; copy a backup or a database dump into the site folder to download it over SFTP |
 | Logs and statistics | The latest lines of each site's access and error log; visitors, requests and data sent per day for 30 days |

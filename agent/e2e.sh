@@ -109,6 +109,13 @@ check "that user sees no other database"                                  '! mar
 check "the scheduled task is installed for the site account"              'grep -q "^\*/5 \* \* \* \* $U cd $V/example.com/httpdocs && php cron.php$" /etc/cron.d/$U'
 check "SFTP: password set, in the group, still no shell"                  'passwd -S $U | grep -q " P " && id -nG $U | grep -qw webnoobs-sftp && getent passwd $U | grep -q nologin'
 check "SFTP login works and lands in the site's folder"                    'echo "put /etc/hostname via-sftp.txt" | sftp_as $U && [ "$(stat -c %U $V/example.com/httpdocs/../via-sftp.txt)" = "$U" ]'
+ssh-keygen -q -t ed25519 -N "" -C alice@laptop -f /tmp/sftp-key
+printf '%s\n' '{"action":"keys","domain":"example.com","keys":["'"$(cat /tmp/sftp-key.pub)"'"]}' > $G/sftp/2-000001-keys.json
+agent
+sftp_key() { sftp -q -i /tmp/sftp-key -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PreferredAuthentications=publickey -o BatchMode=yes -b - "$1@127.0.0.1"; }
+check "SFTP: a public key signs in, and the key file is root's"            'echo "ls httpdocs" | sftp_key $U && [ "$(stat -c %U:%a /etc/webnoobs/sftp-keys/$U)" = root:644 ]'
+check "SFTP: the key gives no shell"                                      '! ssh -i /tmp/sftp-key -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes $U@127.0.0.1 id'
+check "SFTP: the key does not sign in to another site's account"          '! echo "ls" | sftp_key $(id -un $(stat -c %u $V/other.com/httpdocs))'
 check "SFTP cannot reach the other site"                                  '! echo "ls $V/other.com/httpdocs" | sftp_as $U'
 check "the SFTP password opens no shell"                                  '! sshpass -p "$PLAIN" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null $U@127.0.0.1 id | grep -q uid'
 check "mailbox is in the Dovecot passwd file, hashed"                     'grep -q "^info@example.com:{SHA512-CRYPT}\\\$6\\\$" /etc/webnoobs/mail/passwd'
@@ -169,6 +176,7 @@ agent
 check "HTTPS serves the site with the changed limits"                     '[ "$(https)" = "php-ok 512M 128M $U" ]'
 check "the folder is protected over HTTPS too"                            '[ "$(curl -sk -o /dev/null -w "%{http_code}" --resolve example.com:443:127.0.0.1 https://example.com/secret/)" = 401 ]'
 check "plain HTTP redirects to HTTPS"                                     'curl -sI -H "Host: example.com" http://127.0.0.1/ | grep -qi "^location: https://example.com/"'
+check "SFTP off: the key is refused too"                                  '! echo "ls" | sftp_key $U'
 check "SFTP login is refused once it is off"                              '! echo "ls" | sftp_as $U'
 check "the removed site is gone: files, account, vhost, logins"           '[ ! -e /etc/webnoobs/protect/other.com ] && ! grep -q other /etc/nginx/conf.d/webnoobs-protect.conf && [ ! -e $V/other.com ] && ! id $O && [ ! -e /etc/nginx/sites-enabled/other.com.conf ] && ls /var/lib/webnoobs-agent/archive/other.com-*.tar.gz'
 check "SFTP off: account locked and out of the group"                     'passwd -S $U | grep -q " L " && ! id -nG $U | grep -qw webnoobs-sftp'

@@ -236,6 +236,9 @@ pub fn routes() -> Router<ApiRoute> {
         let (domain, password) = domains::sftp_enable(c.cx, c.actor, c.id("id"))?;
         ok(with(domains::serialize(c.cx, &domain)?, "sftp_password", json!(password)))
     });
+    def!("PUT", "/domains/:id/sftp/keys", "Replace the public SSH keys of the site's SFTP login. Body: keys (one per line; empty removes them). They sign in while SFTP is on.", false, |c| {
+        ok(domains::serialize(c.cx, &domains::sftp_keys(c.cx, c.actor, c.id("id"), &c.text("keys"))?)?)
+    });
     def!("DELETE", "/domains/:id/sftp", "Turn off SFTP for the site.", false, |c| ok(domains::serialize(c.cx, &domains::sftp_disable(c.cx, c.actor, c.id("id"))?)?));
 
     def!("GET", "/domains/:id/logs", "The end of the site's access and error log (up to 64 KB each, updated every minute).", false, |c| {

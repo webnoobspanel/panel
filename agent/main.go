@@ -38,8 +38,8 @@ import (
 )
 
 type Agent struct {
-	Generated, Vhosts, KeyFile, NginxDir, PHPDir, LEDir, Archive, Plugins, MailDir, ACMEEmail, WebUser, PanelUser, CronDir, BackupDir, StatusDir, DKIMUser, DovecotGroup, VmailDir, NginxLogs, ProtectDir, ProtectConf, WordPressURL string
-	BackupKeep                                                                                                                                                                                                                       int
+	Generated, Vhosts, KeyFile, NginxDir, PHPDir, LEDir, Archive, Plugins, MailDir, ACMEEmail, WebUser, PanelUser, CronDir, BackupDir, StatusDir, DKIMUser, DovecotGroup, VmailDir, NginxLogs, ProtectDir, ProtectConf, WordPressURL, SFTPKeys string
+	BackupKeep                                                                                                                                                                                                                                 int
 
 	healthAt     time.Time
 	usageAt      time.Time
@@ -83,6 +83,7 @@ func main() {
 	flag.StringVar(&a.DKIMUser, "dkim-user", "opendkim", "user that must be able to read the DKIM keys; empty leaves them to root")
 	flag.StringVar(&a.DovecotGroup, "dovecot-group", "dovecot", "group that must be able to read the mailbox password file; empty leaves it to root")
 	flag.StringVar(&a.ProtectDir, "protect-dir", "/etc/webnoobs/protect", "where the logins of password-protected folders are kept")
+	flag.StringVar(&a.SFTPKeys, "sftp-keys-dir", "/etc/webnoobs/sftp-keys", "where the public SSH keys of the sites' SFTP logins are kept, one file per account (sshd's AuthorizedKeysFile points here)")
 	flag.StringVar(&a.ProtectConf, "protect-conf", "/etc/nginx/conf.d/webnoobs-protect.conf", "nginx file (http level) that switches the password protection on")
 	flag.StringVar(&a.WordPressURL, "wordpress-url", "https://wordpress.org/latest.tar.gz", "what \"Install WordPress\" downloads; its SHA-1 is expected at the same address plus .sha1")
 	flag.StringVar(&a.NginxLogs, "nginx-logs", "/var/log/nginx", "where nginx writes the per-site logs named in the vhosts")
@@ -1475,6 +1476,7 @@ func (a *Agent) removed() {
 		os.Remove(filepath.Join(a.StatusDir, "logs", name+".stats.json"))
 		os.RemoveAll(filepath.Join(a.ProtectDir, name))
 		os.Remove(filepath.Join(a.StatusDir, "apps", name+".json"))
+		os.Remove(filepath.Join(a.SFTPKeys, siteUser(name)))
 		// The next owner of the name must not be served with a key the last one holds.
 		if live := filepath.Join(a.LEDir, "live", name); exists(filepath.Join(live, ownCertMark)) {
 			os.RemoveAll(live)
@@ -1873,6 +1875,7 @@ func (a *Agent) sftpJob(raw []byte) error {
 	var job struct {
 		Action, Domain string
 		Password       *string
+		Keys           []string
 	}
 	if err := json.Unmarshal(raw, &job); err != nil {
 		return err
@@ -1897,6 +1900,23 @@ func (a *Agent) sftpJob(raw []byte) error {
 		}
 		stdin = user + ":" + password + "\n"
 		steps = [][]string{{"groupadd", "-f", sftpGroup}, {"usermod", "-aG", sftpGroup, user}, {"chpasswd"}}
+	case "keys":
+		// The whole list each time. The file is root's: the account cannot add keys or options to it.
+		// sshd reads it only for members of the SFTP group, so the keys work while SFTP is on.
+		if len(job.Keys) > 10 {
+			return errors.New("too many keys")
+		}
+		for _, k := range job.Keys {
+			if !sshKeyRe.MatchString(k) {
+				return errors.New("not a public SSH key")
+			}
+		}
+		file := filepath.Join(a.SFTPKeys, user)
+		if len(job.Keys) == 0 {
+			os.Remove(file)
+			return nil
+		}
+		return writeAtomic(file, []byte(strings.Join(job.Keys, "\n")+"\n"), 0o644)
 	case "disable":
 		steps = [][]string{{"passwd", "-l", user}, {"gpasswd", "-d", user, sftpGroup}}
 	default:
@@ -1914,6 +1934,9 @@ func (a *Agent) sftpJob(raw []byte) error {
 	a.hook("sftp-"+job.Action, map[string]any{"domain": job.Domain, "user": user})
 	return nil
 }
+
+// A key line with nothing in front of the type: no options such as command= or permitopen=.
+var sshKeyRe = regexp.MustCompile(`^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/]{60,1000}={0,2}( [A-Za-z0-9@._+-]{1,64})?$`)
 
 var dayRe = regexp.MustCompile(`^20[0-9]{2}-[0-9]{2}-[0-9]{2}$`)
 

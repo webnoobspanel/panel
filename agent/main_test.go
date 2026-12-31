@@ -53,6 +53,7 @@ func setup(t *testing.T, fail map[string]error) (*Agent, *[]string) {
 		Generated: filepath.Join(d, "generated"), Vhosts: "/var/www/vhosts", NginxDir: filepath.Join(d, "nginx"),
 		PHPDir: filepath.Join(d, "php"), LEDir: filepath.Join(d, "le"), Archive: filepath.Join(d, "archive"),
 		Plugins: filepath.Join(d, "plugins"), MailDir: filepath.Join(d, "mail"), WebUser: "www-data", PanelUser: "webnoobs", CronDir: filepath.Join(d, "cron.d"), StatusDir: filepath.Join(d, "status"),
+		SFTPKeys: filepath.Join(d, "sftp-keys"),
 	}
 	for _, v := range []string{"8.2", "8.3"} {
 		os.MkdirAll(filepath.Join(a.PHPDir, v, "fpm", "pool.d"), 0o755)
@@ -651,6 +652,25 @@ func TestSFTPJob(t *testing.T) {
 	job("2.json", `{"action":"disable","domain":"example.com","password":null}`)
 	if !ran(calls, "passwd -l "+user) {
 		t.Errorf("account not locked; ran %q", *calls)
+	}
+	// Public keys: the whole list is written to root's file for the account; an empty list removes it.
+	key := "ssh-ed25519 " + strings.Repeat("A", 68) + " alice@laptop"
+	keyFile := filepath.Join(a.SFTPKeys, user)
+	job("k1.json", `{"action":"keys","domain":"example.com","keys":["`+key+`"]}`)
+	if got, _ := os.ReadFile(keyFile); string(got) != key+"\n" {
+		t.Errorf("key file: %q", got)
+	}
+	for i, bad := range []string{`command=\"sh\" ` + key, key + "\\nssh-rsa AAAA", "ssh-dss " + strings.Repeat("A", 68), "-----BEGIN OPENSSH PRIVATE KEY-----"} {
+		if f := job("kb"+string(rune('a'+i))+".json", `{"action":"keys","domain":"example.com","keys":["`+bad+`"]}`); !exists(f + ".failed") {
+			t.Errorf("accepted the key %q", bad)
+		}
+	}
+	if got, _ := os.ReadFile(keyFile); string(got) != key+"\n" {
+		t.Errorf("a refused list changed the file: %q", got)
+	}
+	job("k2.json", `{"action":"keys","domain":"example.com","keys":[]}`)
+	if exists(keyFile) {
+		t.Error("the key file stayed after the last key was taken away")
 	}
 	n := len(*calls)
 	for i, bad := range []string{

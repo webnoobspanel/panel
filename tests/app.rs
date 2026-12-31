@@ -623,6 +623,24 @@ fn sftp_passwords_are_shown_once_and_reach_the_agent_sealed() {
     mallory.post(&format!("/domains/{id}/sftp/disable"), &[]);
     assert_eq!(site.generated("sftp").len(), 1);
 
+    // Public keys: only whole, plain key lines reach the agent, and only from the owner.
+    let key = format!("ssh-ed25519 {} alice@laptop", "A".repeat(68));
+    let keys = format!("/domains/{id}/sftp/keys");
+    mallory.post(&keys, &[("keys", &key)]);
+    for bad in [format!("command=\"sh\" {key}"), "-----BEGIN OPENSSH PRIVATE KEY-----".to_string(), format!("{key}\nssh-dss {}", "A".repeat(68)), format!("{key} two words")] {
+        alice.post(&keys, &[("keys", &bad)]);
+    }
+    assert_eq!(site.generated("sftp").len(), 1);
+    alice.post(&keys, &[("keys", &format!("\n  {key}  \n\n"))]);
+    let job = &site.generated("sftp")[1].1;
+    assert!(job.contains(r#""action":"keys""#) && job.contains(&format!(r#""keys":["{key}"]"#)), "{job}");
+    assert!(alice.get(&format!("/domains/{id}")).text.contains(&key));
+    alice.post(&keys, &[("keys", "")]);
+    assert!(site.generated("sftp")[2].1.contains(r#""keys":[]"#));
+    for (name, _) in site.generated("sftp").iter().skip(1) {
+        fs::remove_file(site.dir.join("generated/sftp").join(name)).unwrap();
+    }
+
     alice.post(&format!("/domains/{id}/sftp/disable"), &[]);
     let jobs = site.generated("sftp");
     assert!(jobs[1].1.contains(r#""action":"disable""#) && jobs[1].1.contains(r#""password":null"#));
