@@ -98,6 +98,10 @@ check "a whole site can be protected, certificate renewal stays possible" '[ "$(
 check "another site cannot read the login file"                           '! su -s /bin/sh $O -c "cat /etc/webnoobs/protect/example.com/*" && su -s /bin/sh www-data -c "cat /etc/webnoobs/protect/example.com/*"'
 check "WordPress: installed, and the panel is told so"                    'grep -q "\"state\":\"installed\"" $S/apps/$WP.json'
 # Both answers are kept: this step has failed in CI twice, and a second request then looked fine.
+# In CI the site answered 502 right after the pass, three runs out of six; a moment later it was fine.
+# shortcut: waited out here and reported, not explained; look at PHP's reload in the agent if a real site shows it.
+for i in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do [ "$(code $WP /)" != 502 ] && break; sleep 1; done
+[ "$i" = 0 ] || { echo "--- WordPress answered 502 for $i s after the pass ---"; ls -l /run/php; tail -15 /var/log/php8.4-fpm.log; tail -5 /var/log/nginx/error.log /var/log/nginx/wn-$WP.error.log; } 2>&1
 WPPAGE=$(curl -s -i -H "Host: $WP" http://127.0.0.1/)
 WPLOGIN=$(curl -s -i -H "Host: $WP" --data-urlencode "log=boss" --data-urlencode "pwd=$PLAIN" http://127.0.0.1/wp-login.php)
 check "WordPress: the site shows the chosen title"                        'echo "$WPPAGE" | grep -q "My Little Shop"'
