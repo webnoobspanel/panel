@@ -72,6 +72,8 @@ pub fn register(r: &mut Routes) {
             })
             .collect();
         let options: Vec<Html> = entries.iter().map(|e| html!(r#"<option value="{}">{}</option>"#, join(&dir, &e.name), e.name)).collect();
+        // Only files can be copied.
+        let file_options: Vec<Html> = entries.iter().filter(|e| e.kind == "file").map(|e| html!(r#"<option value="{}">{}</option>"#, join(&dir, &e.name), e.name)).collect();
         let archives: Vec<Html> = entries
             .iter()
             .filter(|e| [".zip", ".tar.gz", ".tgz"].iter().any(|ext| e.name.to_ascii_lowercase().ends_with(ext)))
@@ -116,7 +118,7 @@ pub fn register(r: &mut Routes) {
                 csrf_field(rq),
                 dir,
                 (!entries.is_empty()).then(|| html!(
-                    r#"<form method="post" action="{}/rename" class="card form">
+                    r#"<div class="split even"><form method="post" action="{}/rename" class="card form">
         {}
         <h2>Rename</h2>
         <div class="grid">
@@ -145,13 +147,13 @@ pub fn register(r: &mut Routes) {
             <small>From the web root; leave empty for the web root itself. The folder must exist.</small></label>
         </div>
         <div class="actions"><button class="button secondary" type="submit">Move</button></div>
-      </form>"#,
+      </form></div>"#,
                     base,
                     csrf_field(rq),
                     options.clone(),
                     base,
                     csrf_field(rq),
-                    options.clone(),
+                    file_options,
                     (!archives.is_empty()).then(|| html!(
                         r#"<form method="post" action="{}/extract" class="card form">
         {}

@@ -260,6 +260,9 @@ fn file_manager_traversal_is_refused_normal_edits_work() {
     let page = alice.get(&format!("/domains/{id}/files?path=static")).text;
     assert!(page.contains("Unpack an archive") && !alice.get(&format!("/domains/{id}/files")).text.contains("Unpack an archive"));
     assert_eq!(page.matches(r#"<option value="static/site.ZIP">"#).count() - page.matches(r#"<option value="static/main.css">"#).count(), 1);
+    // A folder is offered for renaming and moving, not for copying.
+    let root = alice.get(&format!("/domains/{id}/files")).text;
+    assert_eq!((root.matches(r#"<option value="static">"#).count(), root.matches(r#"<option value="hello.php">"#).count()), (2, 3));
     for path in ["static/site.ZIP", "static/main.css", "static/gone.zip", "../../x.zip", "static"] {
         alice.post(&format!("/domains/{id}/files/extract"), &[("path", path)]);
     }
