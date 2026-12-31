@@ -32,10 +32,21 @@ pub fn status(cx: Cx, domain: &Domain) -> Option<Status> {
     })
 }
 
-pub fn serialize(s: Option<&Status>) -> Value {
+/// The names the site answers to that the certificate does not cover: browsers warn on those.
+pub fn uncovered(cx: Cx, domain: &Domain, status: &Status) -> Res<Vec<String>> {
+    if !status.installed {
+        return Ok(vec![]);
+    }
+    let mut names = vec![domain.name.clone()];
+    names.extend(crate::db::all(cx.db, "SELECT name FROM domain_aliases WHERE domain_id = ? ORDER BY name", [domain.id], |r| r.get::<_, String>(0))?);
+    let covers = |name: &str| status.names.iter().any(|c| c.eq_ignore_ascii_case(name) || c.strip_prefix("*.").is_some_and(|rest| name.split_once('.').is_some_and(|(_, tail)| tail.eq_ignore_ascii_case(rest))));
+    Ok(names.iter().flat_map(|n| [n.clone(), format!("www.{n}")]).filter(|n| !covers(n)).collect())
+}
+
+pub fn serialize(s: Option<&Status>, uncovered: &[String]) -> Value {
     match s {
-        Some(s) => json!({ "installed": s.installed, "names": s.names, "expires": s.expires, "issuer": s.issuer, "error": (!s.error.is_empty()).then_some(&s.error) }),
-        None => json!({ "installed": false, "names": [], "expires": null, "issuer": null, "error": null }),
+        Some(s) => json!({ "uncovered": uncovered, "installed": s.installed, "names": s.names, "expires": s.expires, "issuer": s.issuer, "error": (!s.error.is_empty()).then_some(&s.error) }),
+        None => json!({ "uncovered": uncovered, "installed": false, "names": [], "expires": null, "issuer": null, "error": null }),
     }
 }
 

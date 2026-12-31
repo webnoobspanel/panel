@@ -187,9 +187,10 @@ pub fn routes() -> Router<ApiRoute> {
     });
 
     // ---- own certificate ----
-    def!("GET", "/domains/:id/certificate", "The certificate the customer brought for the site, as the server reported it: installed, names, expires, issuer, error.", false, |c| {
-        let (_, status) = certs::get(c.cx, c.actor, c.id("id"))?;
-        ok(certs::serialize(status.as_ref()))
+    def!("GET", "/domains/:id/certificate", "The certificate the customer brought for the site, as the server reported it: installed, names, expires, issuer, error; uncovered lists the names of the site it is not valid for.", false, |c| {
+        let (domain, status) = certs::get(c.cx, c.actor, c.id("id"))?;
+        let uncovered = status.as_ref().map(|s| certs::uncovered(c.cx, &domain, s)).transpose()?.unwrap_or_default();
+        ok(certs::serialize(status.as_ref(), &uncovered))
     });
     def!("POST", "/domains/:id/certificate", "Install your own certificate instead of Let's Encrypt. Body: certificate (PEM, intermediates below it), private_key (PEM, without password). The server checks and installs it within seconds; GET shows the result.", false, |c| {
         certs::install(c.cx, c.actor, c.id("id"), &c.body)?;

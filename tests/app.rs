@@ -1092,7 +1092,14 @@ fn an_own_certificate_reaches_the_agent_with_the_key_sealed() {
     fs::write(site.dir.join("status/certs/alice-shop.com.json"), r#"{"state":"installed","names":["alice-shop.com","<b>x"],"not_after":"2027-05-01T12:00:00Z","issuer":"Some CA","error":"the certificate is not for alice-shop.com"}"#).unwrap();
     let page = alice.get(&format!("/domains/{id}")).text;
     assert!(page.contains("2027-05-01<") && page.contains("Some CA") && page.contains("the certificate is not for alice-shop.com") && page.contains("&lt;b&gt;x") && page.contains("Remove my certificate"), "{page}");
-    assert!(page.contains("HTTPS is off for this site") && !page.contains(r#"<em class="pill red">expired</em>"#));
+    assert!(page.contains("HTTPS is off for this site") && !page.contains(r#"<em class="pill red">expired</em>"#) && !page.contains("runs out soon"));
+    // Names the site answers to but the certificate does not cover; a wildcard covers one level.
+    assert!(page.contains(r#"not valid for <span class="mono" translate="no">www.alice-shop.com</span>"#), "{page}");
+    alice.post(&format!("/domains/{id}/aliases"), &[("name", "alice-store.com")]);
+    let soon = webnoobs_panel::sys::iso(webnoobs_panel::sys::now() + 5 * 86_400_000);
+    fs::write(site.dir.join("status/certs/alice-shop.com.json"), format!(r#"{{"state":"installed","names":["alice-shop.com","*.alice-shop.com","*.com"],"not_after":"{soon}","issuer":"Some CA"}}"#)).unwrap();
+    let page = alice.get(&format!("/domains/{id}")).text;
+    assert!(page.contains(r#"not valid for <span class="mono" translate="no">www.alice-store.com</span>"#) && page.contains("runs out soon"), "{page}");
     fs::write(site.dir.join("status/certs/alice-shop.com.json"), r#"{"state":"installed","names":["alice-shop.com"],"not_after":"2020-05-01T12:00:00Z","issuer":"Some CA"}"#).unwrap();
     assert!(alice.get(&format!("/domains/{id}")).text.contains(r#"<em class="pill red">expired</em>"#));
 

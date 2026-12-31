@@ -285,7 +285,9 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
         )
     });
     let cert = certs::status(rq.cx, &domain);
+    let uncovered = cert.as_ref().map(|c| certs::uncovered(rq.cx, &domain, c)).transpose()?.unwrap_or_default();
     let cert_state = cert.as_ref().map(|c| {
+        let today = crate::sys::now();
         html!(
             "{}{}",
             c.installed.then(|| {
@@ -296,11 +298,16 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
           <dt>Runs out</dt><dd class="mono">{}{}</dd>
         </dl>
         <p class="hint">Nothing renews this certificate. Install the new one here before that day.</p>
-        {}"#,
+        {}{}"#,
                     c.names.join(", "),
                     c.issuer,
                     c.expires,
-                    (c.expires.as_str() < crate::sys::iso_date(crate::sys::now()).as_str()).then(|| html!(r#" <em class="pill red">expired</em>"#)),
+                    if c.expires.as_str() < crate::sys::iso_date(today).as_str() {
+                        Some(html!(r#" <em class="pill red">expired</em>"#))
+                    } else {
+                        (c.expires.as_str() < crate::sys::iso_date(today + 30 * 86_400_000).as_str()).then(|| html!(r#" <em class="pill">runs out soon</em>"#))
+                    },
+                    (!uncovered.is_empty()).then(|| html!(r#"<p class="notice">The certificate is not valid for <span class="mono" translate="no">{}</span>. Browsers warn visitors who open the site under these names.</p>"#, uncovered.join(", "))),
                     (!domain.ssl_enabled).then(|| html!(r#"<p class="hint">HTTPS is off for this site, so the certificate is not used yet. Turn on HTTPS in the settings above.</p>"#))
                 )
             }),
