@@ -120,6 +120,16 @@ pub fn register(r: &mut Routes) {
         </div>
         <div class="actions"><button class="button secondary" type="submit">Rename</button></div>
       </form>
+      <form method="post" action="{}/copy" class="card form">
+        {}
+        <h2>Copy a file</h2>
+        <div class="grid">
+          <label>File <select name="path" class="mono">{}</select></label>
+          <label>Name of the copy <input name="name" required maxlength="255" class="mono" spellcheck="false">
+            <small>The copy lands in the same folder.</small></label>
+        </div>
+        <div class="actions"><button class="button secondary" type="submit">Copy</button></div>
+      </form>
       <form method="post" action="{}/move" class="card form">
         {}
         <h2>Move</h2>
@@ -130,6 +140,9 @@ pub fn register(r: &mut Routes) {
         </div>
         <div class="actions"><button class="button secondary" type="submit">Move</button></div>
       </form>"#,
+                    base,
+                    csrf_field(rq),
+                    options.clone(),
                     base,
                     csrf_field(rq),
                     options.clone(),
@@ -235,6 +248,12 @@ pub fn register(r: &mut Routes) {
     post(r, "/domains/:id/files/rename", |rq| {
         let (domain, rel) = files::rename(rq.cx, &rq.actor(), rq.id("id"), &rq.f("path"), &rq.f("name"))?;
         rq.set_flash("ok", &format!("Renamed to {rel}."))?;
+        Ok(Resp::redirect(&list_url(domain.id, parent_of(&rel))))
+    });
+
+    post(r, "/domains/:id/files/copy", |rq| {
+        let (domain, rel) = files::copy(rq.cx, &rq.actor(), rq.id("id"), &rq.f("path"), &rq.f("name"))?;
+        rq.set_flash("ok", &format!("Copied to {rel}."))?;
         Ok(Resp::redirect(&list_url(domain.id, parent_of(&rel))))
     });
 

@@ -255,6 +255,17 @@ fn file_manager_traversal_is_refused_normal_edits_work() {
     assert!(docroot.join("main.css").exists());
     mv("main.css", "static");
     alice.post(&format!("/domains/{id}/files/delete"), &[("path", "static/css")]);
+    // Copy: a file, under a free name in its own folder.
+    let mut cp = |path: &str, name: &str| alice.post(&format!("/domains/{id}/files/copy"), &[("path", path), ("name", name)]);
+    cp("static/main.css", "main.css.bak");
+    assert_eq!(std::fs::read(docroot.join("static/main.css.bak")).unwrap(), std::fs::read(docroot.join("static/main.css")).unwrap());
+    cp("hello.php", "../escaped.php");
+    cp("static", "static-copy");
+    cp("hello.php", "hello.php");
+    cp("../../panel.db", "db-copy");
+    assert!(!docroot.join("static-copy").exists() && !docroot.join("db-copy").exists() && !docroot.join("../escaped.php").exists());
+    assert!(std::fs::read_to_string(docroot.join("hello.php")).unwrap().starts_with("<?php"));
+    alice.post(&format!("/domains/{id}/files/delete"), &[("path", "static/main.css.bak")]);
     alice.post(&format!("/domains/{id}/files/rename"), &[("path", ""), ("name", "gone")]);
     alice.post(&format!("/domains/{id}/files/rename"), &[("path", "static"), ("name", "assets")]);
     alice.post(&format!("/domains/{id}/files/delete"), &[("path", "assets")]);

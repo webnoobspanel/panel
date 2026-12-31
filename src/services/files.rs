@@ -104,6 +104,19 @@ pub fn rename(cx: Cx, actor: &Actor, domain_id: i64, path: &str, name: &str) -> 
     Ok((domain, new))
 }
 
+/// A copy of a file under another name in its folder (a backup before an edit, say).
+/// shortcut: files up to the upload limit only, and no folders; copy on disk if more is wanted.
+pub fn copy(cx: Cx, actor: &Actor, domain_id: i64, path: &str, name: &str) -> Res<(Domain, String)> {
+    let domain = writable_domain_for(cx, &actor.user, domain_id)?;
+    let rel = clean(path)?;
+    let new = join(rel.rsplit_once('/').map_or("", |(dir, _)| dir), &v::file_name(name)?);
+    super::plan::check_disk(cx, domain.user_id)?;
+    let root = docroot(&cx.app.cfg, &domain.name)?;
+    files::write_bytes(&root, &new, &files::read_bytes(&root, &rel)?, true)?;
+    audit(cx, actor, "file.copy", Some(&format!("{}/{rel} → {new}", domain.name)))?;
+    Ok((domain, new))
+}
+
 pub fn move_into(cx: Cx, actor: &Actor, domain_id: i64, path: &str, dir: &str) -> Res<(Domain, String)> {
     let domain = writable_domain_for(cx, &actor.user, domain_id)?;
     let (rel, dir) = (clean(path)?, clean(dir)?);
