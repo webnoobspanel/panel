@@ -11,7 +11,7 @@ install -m 0644 ../deploy/webnoobs-agent.service /etc/systemd/system/
 systemctl enable --now webnoobs-agent
 ```
 
-Needs on the host (Debian 13, or Debian 12 with nginx 1.25.1 or newer for the `http2 on;` line in HTTPS vhosts): `nginx`, `php8.x-fpm`, `certbot`, `mariadb-server`
+Needs on the host (Debian 13, or Debian 12 with nginx 1.25.1 or newer for the `http2 on;` line in HTTPS vhosts): `nginx`, `php8.x-fpm`, `certbot`, `mariadb-server`, and `unzip` for unpacking uploaded archives
 (root over the unix socket, with `mysqldump`), `openssl`, `tar`, `gzip`, `acl`, `cron`, and for mail `postfix` + `dovecot`.
 `webnoobs-agent -h` lists every path flag. `-once` runs a single pass.
 

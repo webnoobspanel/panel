@@ -161,6 +161,8 @@ The schema is versioned (`PRAGMA user_version`). On start, the panel applies any
 
 **Servers set up before 2026-12-31: update sshd by hand.** The SSH server's configuration in [`agent/README.md`](agent/README.md#sftp-wiring-once) got a second block (`Match User wn-*`) and one more line in the first. Without the second block a customer can sign in over SSH with a key placed in the site's own folder and forward ports. The agent does not change sshd; until the block is there it logs a warning every hour and the dashboard shows one to admins.
 
+**Updating the agent from before 2026-12-31.** Install the package `unzip` (the file manager's "Unpack an archive" needs it). At its next start the agent closes what any account on the server could read before: its status folder (now for the panel's group, `-panel-user`), the lists of mailboxes and forwards (for Postfix's group, `-postfix-group`), each site's scheduled tasks and nginx logs. If the panel or Postfix run under other names on your server, pass them to the agent, or the panel shows no server data; a group that does not exist leaves the files open and the agent's log says so.
+
 ## Known limits (read before production)
 
 - **Run behind a TLS reverse proxy** (nginx, Caddy). The panel itself only speaks plain HTTP and has no slow-request timeouts of its own; the proxy provides both. Set `PANEL_TRUST_PROXY=1` and `PANEL_ORIGIN`, and make sure the proxy *overwrites* `X-Forwarded-For`. Allow request bodies of 33 MB there (nginx: `client_max_body_size 33m;`), or uploads in the file manager stop at the proxy's own limit.
