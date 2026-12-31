@@ -1300,3 +1300,22 @@ fn a_site_can_turn_away_visitors_by_address() {
     alice.post(&settings, &[("php_version", "8.3"), ("blocked_ips", "")]);
     assert!(!conf().contains("deny 2"));
 }
+
+#[test]
+fn an_owner_can_take_their_site_offline_and_back() {
+    let site = site();
+    let id = with_alice_domain(&site);
+    let mut alice = site.login("alice");
+    let settings = format!("/domains/{id}/settings");
+    let conf = || fs::read_to_string(site.dir.join("generated/nginx/alice-shop.com.conf")).unwrap();
+    assert!(conf().contains("fastcgi_pass"));
+    site.login("mallory").post(&settings, &[("php_version", "8.3"), ("offline", "on")]);
+    assert!(conf().contains("fastcgi_pass"));
+    alice.post(&settings, &[("php_version", "8.3"), ("offline", "on")]);
+    assert!(conf().contains("    return 503;\n") && !conf().contains("fastcgi_pass"), "{}", conf());
+    // Unlike a suspension by the admin, the owner keeps full control and can undo it.
+    let page = alice.get(&format!("/domains/{id}")).text;
+    assert!(page.contains(r#"<em class="pill big">offline</em>"#) && page.contains(r#"name="offline" checked"#) && !page.contains("fieldset disabled"), "{page}");
+    alice.post(&settings, &[("php_version", "8.3")]);
+    assert!(conf().contains("fastcgi_pass") && !conf().contains("return 503"));
+}

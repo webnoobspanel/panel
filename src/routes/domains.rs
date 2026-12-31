@@ -29,7 +29,11 @@ pub fn domain_tabs(domain: &Domain, active: &str) -> Html {
 
 pub fn domain_head(domain: &Domain, active: &str, user: &User) -> Html {
     let owner = if user.is_admin { html!(r#"owned by <span class="mono">{}</span>"#, domain.owner) } else { html!("your domain") };
-    let status = if domain.suspended() { html!(r#"<em class="pill red big">suspended</em>"#) } else { html!(r#"<em class="pill lime big">active</em>"#) };
+    let status = if domain.suspended() {
+        html!(r#"<em class="pill red big">suspended</em>"#)
+    } else if domain.offline {
+        html!(r#"<em class="pill big">offline</em>"#)
+    } else { html!(r#"<em class="pill lime big">active</em>"#) };
     html!(
         "\n    {}\n    {}",
         page_head(
@@ -411,6 +415,7 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
             <label class="check"><input type="checkbox" name="ssl_enabled"{}> Serve over HTTPS (Let’s Encrypt)</label>
             <label class="check"><input type="checkbox" name="force_https"{}> Redirect all HTTP traffic to HTTPS</label>
             <label class="check"><input type="checkbox" name="error_pages"{}> Show my own error pages: <span class="mono" translate="no">404.html</span> and <span class="mono" translate="no">50x.html</span> from the web root</label>
+            <label class="check"><input type="checkbox" name="offline"{}> Take the site offline for now: visitors get “503 Service Unavailable” until you untick this</label>
             <label>Turn away visitors from these addresses
               <textarea name="blocked_ips" rows="2" class="mono" spellcheck="false" placeholder="203.0.113.7">{}</textarea>
             </label>
@@ -457,6 +462,7 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
         on(domain.ssl_enabled, " checked"),
         on(domain.force_https, " checked"),
         on(domain.error_pages, " checked"),
+        on(domain.offline, " checked"),
         domain.blocked_ips.replace(' ', "\n"),
         domain.redirect_to,
         on_server,
@@ -544,6 +550,7 @@ pub fn register(r: &mut Routes) {
         input.insert("php_display_errors".into(), json!(rq.f("php_display_errors") == "on"));
         input.insert("error_pages".into(), json!(rq.f("error_pages") == "on"));
         input.insert("blocked_ips".into(), json!(rq.f("blocked_ips")));
+        input.insert("offline".into(), json!(rq.f("offline") == "on"));
         domains::update(rq.cx, &rq.actor(), rq.id("id"), &input)?;
         rq.set_flash("ok", "Settings saved. The config agent picks the change up within a minute.")?;
         Ok(Resp::redirect(&format!("/domains/{}", rq.id("id"))))

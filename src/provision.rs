@@ -189,14 +189,15 @@ pub fn nginx_config(cfg: &Config, d: &Vhost) -> Res<String> {
 pub fn sync_domain(cx: Cx, domain_id: i64) -> Res<()> {
     let row = db::one(
         cx.db,
-        "SELECT d.name, d.php_version, d.ssl_enabled, d.force_https, d.status, u.disabled, d.upload_mb, d.php_memory_mb, d.redirect_to, d.php_seconds, d.php_display_errors, d.error_pages, d.blocked_ips FROM domains d JOIN users u ON u.id = d.user_id WHERE d.id = ?",
+        "SELECT d.name, d.php_version, d.ssl_enabled, d.force_https, d.status, u.disabled, d.upload_mb, d.php_memory_mb, d.redirect_to, d.php_seconds, d.php_display_errors, d.error_pages, d.blocked_ips, d.offline FROM domains d JOIN users u ON u.id = d.user_id WHERE d.id = ?",
         [domain_id],
-        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, r.get::<_, bool>(3)?, r.get::<_, String>(4)?, r.get::<_, bool>(5)?, r.get::<_, i64>(6)?, r.get::<_, i64>(7)?, r.get::<_, String>(8)?, r.get::<_, i64>(9)?, r.get::<_, bool>(10)?, r.get::<_, bool>(11)?, r.get::<_, String>(12)?)),
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, r.get::<_, bool>(3)?, r.get::<_, String>(4)?, r.get::<_, bool>(5)?, r.get::<_, i64>(6)?, r.get::<_, i64>(7)?, r.get::<_, String>(8)?, r.get::<_, i64>(9)?, r.get::<_, bool>(10)?, r.get::<_, bool>(11)?, r.get::<_, String>(12)?, r.get::<_, bool>(13)?)),
     )?;
-    let Some((name, php, ssl, force, status, owner_suspended, upload_mb, php_memory_mb, redirect_to, php_seconds, php_display_errors, error_pages, blocked_ips)) = row else { return Ok(()) };
+    let Some((name, php, ssl, force, status, owner_suspended, upload_mb, php_memory_mb, redirect_to, php_seconds, php_display_errors, error_pages, blocked_ips, offline)) = row else { return Ok(()) };
     // A suspended account takes all of its sites offline without touching each domain's own status.
     let aliases = db::all(cx.db, "SELECT name FROM domain_aliases WHERE domain_id = ? ORDER BY name", [domain_id], |r| r.get::<_, String>(0))?;
-    let vhost = Vhost { name: &name, php_version: &php, ssl_enabled: ssl, force_https: force, suspended: owner_suspended || status == "suspended", upload_mb, php_memory_mb, php_seconds, php_display_errors, error_pages, blocked_ips: &blocked_ips, aliases: &aliases, redirect_to: &redirect_to };
+    let vhost = Vhost { name: &name, php_version: &php, ssl_enabled: ssl, force_https: force, // Offline by the owner's own choice looks the same to visitors and to the agent.
+        suspended: owner_suspended || status == "suspended" || offline, upload_mb, php_memory_mb, php_seconds, php_display_errors, error_pages, blocked_ips: &blocked_ips, aliases: &aliases, redirect_to: &redirect_to };
     let conf = nginx_config(&cx.app.cfg, &vhost)?;
     let generated = &cx.app.cfg.generated_dir;
     write_atomic(&generated.join("nginx").join(format!("{}.conf", hostname(&name)?)), &conf)?;

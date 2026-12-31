@@ -25,6 +25,8 @@ pub struct Domain {
     pub php_seconds: i64,
     pub php_display_errors: bool,
     pub error_pages: bool,
+    /// Taken offline by its owner: visitors get 503 until it is switched back on.
+    pub offline: bool,
     /// Addresses and networks the site turns away, space separated.
     pub blocked_ips: String,
     /// Where visitors are sent instead of seeing the site's files; empty = nowhere.
@@ -55,6 +57,7 @@ fn map(r: &Row) -> rusqlite::Result<Domain> {
         php_seconds: r.get("php_seconds")?,
         php_display_errors: r.get("php_display_errors")?,
         error_pages: r.get("error_pages")?,
+        offline: r.get("offline")?,
         blocked_ips: r.get("blocked_ips")?,
         redirect_to: r.get("redirect_to")?,
         created_at: r.get("created_at")?,
@@ -194,6 +197,7 @@ pub fn serialize(cx: Cx, d: &Domain) -> Res<Value> {
         "php_seconds": d.php_seconds,
         "php_display_errors": d.php_display_errors,
         "error_pages": d.error_pages,
+        "offline": d.offline,
         "blocked_ips": d.blocked_ips.split_whitespace().collect::<Vec<_>>(),
         "redirect_to": (!d.redirect_to.is_empty()).then_some(&d.redirect_to),
         "docroot": docroot(&cx.app.cfg, &d.name)?.display().to_string(),
@@ -320,8 +324,9 @@ pub fn update(cx: Cx, actor: &Actor, id: i64, input: &Input) -> Res<Domain> {
     } else {
         domain.blocked_ips.clone()
     };
+    let offline = if v::has(input, "offline") { v::boolean(input.get("offline"), "offline")? } else { domain.offline };
     let redirect = if v::has(input, "redirect_to") { redirect_target(cx, &domain, &v::s(input.get("redirect_to")))? } else { domain.redirect_to.clone() };
-    db::exec(cx.db, "UPDATE domains SET php_version = ?, ssl_enabled = ?, force_https = ?, upload_mb = ?, php_memory_mb = ?, redirect_to = ?, php_seconds = ?, php_display_errors = ?, error_pages = ?, blocked_ips = ? WHERE id = ?", params![php, ssl, force, upload, memory, redirect, seconds, display_errors, error_pages, blocked, domain.id])?;
+    db::exec(cx.db, "UPDATE domains SET php_version = ?, ssl_enabled = ?, force_https = ?, upload_mb = ?, php_memory_mb = ?, redirect_to = ?, php_seconds = ?, php_display_errors = ?, error_pages = ?, blocked_ips = ?, offline = ? WHERE id = ?", params![php, ssl, force, upload, memory, redirect, seconds, display_errors, error_pages, blocked, offline, domain.id])?;
     sync_domain(cx, domain.id)?;
     audit(cx, actor, "domain.settings", Some(&format!("{} php={php} ssl={} force_https={} redirect={redirect}", domain.name, ssl as u8, force as u8)))?;
     domain_for(cx, &actor.user, id)

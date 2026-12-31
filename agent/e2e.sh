@@ -241,6 +241,10 @@ if [ -f /panel ]; then
   check "panel: a blocked address gets 403 from the site"                    '[ "$(curl -sk -o /dev/null -w "%{http_code}" --resolve $D:443:127.0.0.1 https://$D/)" = 403 ]'
   api PATCH /domains/$ID '{"blocked_ips":[]}' >/dev/null; agent
   check "panel: lifting the block lets the address in again"                 '[ "$(curl -sk -o /dev/null -w "%{http_code}" --resolve $D:443:127.0.0.1 https://$D/)" = 200 ]'
+  api PATCH /domains/$ID '{"offline":true}' >/dev/null; agent
+  check "panel: a site its owner took offline answers 503"                   '[ "$(curl -s -o /dev/null -w "%{http_code}" -H "Host: $D" http://127.0.0.1/)" = 503 ]'
+  api PATCH /domains/$ID '{"offline":false}' >/dev/null; agent
+  check "panel: back online, the site is served again"                       '[ "$(curl -sk -o /dev/null -w "%{http_code}" --resolve $D:443:127.0.0.1 https://$D/)" = 200 ]'
   api PATCH /domains/$ID '{"redirect_to":"https://example.org/new/"}' >/dev/null; agent
   check "panel: a redirected site sends visitors on with their path"        '[ "$(curl -sk -o /dev/null -w "%{http_code} %{redirect_url}" --resolve $D:443:127.0.0.1 "https://$D/a/b?c=1")" = "301 https://example.org/new/a/b?c=1" ]'
   api PATCH /domains/$ID '{"redirect_to":""}' >/dev/null; agent
