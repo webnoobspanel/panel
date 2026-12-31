@@ -80,6 +80,7 @@ Email the customer the temporary password (they must change it at first sign-in)
 | GET | `/databases/:id/backups` | Days a nightly dump of the database exists for |
 | POST | `/databases/:id/backups/restore` | `day` (`YYYY-MM-DD`). Replaces the tables in the dump |
 | GET, POST, DELETE | `/domains/:id/certificate` | Your own certificate instead of Let's Encrypt. POST: `certificate` (PEM, intermediates below it), `private_key` (PEM, no password). The server checks it (belongs to the key and to the site, not expired) within seconds; GET then shows `installed`, `names`, `expires`, `issuer`, `error`. Nothing renews it |
+| POST | `/domains/:id/backups` | Make a backup of the site's files now; it becomes today's (one request at a time per site) |
 | GET | `/domains/:id/stats` | Per day for the last 30 days, newest first: `day`, `visitors` (one address per day), `hits`, `bytes` |
 | GET | `/domains/:id/logs` | `access`, `error`: the end of the site's nginx logs |
 | GET | `/domains/:id/backups` | Days a nightly backup of the site's files exists for |

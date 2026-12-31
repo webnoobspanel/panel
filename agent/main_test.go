@@ -876,7 +876,7 @@ func TestPoolLimits(t *testing.T) {
 		}
 	}
 	tuned := strings.Replace(string(golden(t, "plain.conf")), "memory_limit=256M\";\n", "memory_limit=256M\";\n        fastcgi_read_timeout 120s;\n        fastcgi_param PHP_VALUE \"display_errors=1\";\n", 1)
-	if _, _, err := validateVhost("example.com", root, []byte(tuned)); err != nil || !strings.Contains(poolLimits([]byte(tuned)), "php_admin_value[max_execution_time] = 120\n") {
+	if _, _, err := validateVhost("example.com", root, []byte(tuned)); err != nil || !strings.Contains(poolLimits([]byte(tuned)), "php_value[max_execution_time] = 120\n") {
 		t.Errorf("longer requests and error display: %v, %q", err, poolLimits([]byte(tuned)))
 	}
 	for _, evil := range []string{"fastcgi_read_timeout 99999s;", `fastcgi_param PHP_VALUE "auto_prepend_file=/etc/passwd";`, `fastcgi_param PHP_VALUE "display_errors=1 \n open_basedir=/";`} {
@@ -1129,6 +1129,17 @@ func TestCountVisits(t *testing.T) {
 	if err := countVisits(logFile, statsFile); err != nil || exists(statsFile) {
 		t.Fatalf("a site without a log has no statistics: %v", err)
 	}
+	// A log that starts with a very short line is not taken for a rotated one when it grows.
+	put(t, logFile, []byte("1.1.1.1 - - [29/Dec/2026:10:00:00 +0000] \"-\" 400 0\n"))
+	countVisits(logFile, statsFile)
+	put(t, logFile, []byte("1.1.1.1 - - [29/Dec/2026:10:00:00 +0000] \"-\" 400 0\n"+line("203.0.113.9", "29/Dec/2026", 5)))
+	countVisits(logFile, statsFile)
+	put(t, logFile, []byte("1.1.1.1 - - [29/Dec/2026:10:00:00 +0000] \"-\" 400 0\n"+line("203.0.113.9", "29/Dec/2026", 5)+line("203.0.113.9", "29/Dec/2026", 5)))
+	countVisits(logFile, statsFile)
+	if d := read().Days["2026-12-29"]; d == nil || d.Hits != 3 {
+		t.Fatalf("short first line: %+v", d)
+	}
+	os.Remove(statsFile)
 	first := line("203.0.113.9", "30/Dec/2026", 100) + line("203.0.113.9", "30/Dec/2026", 50) + line("2001:db8::7", "30/Dec/2026", 1) + "garbage that is not a log line\n"
 	put(t, logFile, []byte(first+"203.0.113.50 - - [30/Dec/2026:10:00")) // the last line is still being written
 	countVisits(logFile, statsFile)
@@ -1310,5 +1321,46 @@ func TestRestartService(t *testing.T) {
 	*calls = nil
 	if f := job("3.json", "nginx"); !exists(f+".failed") || ran(calls, "systemctl restart") {
 		t.Errorf("nginx restarted with a broken configuration; ran %q", *calls)
+	}
+}
+
+func TestBackupNow(t *testing.T) {
+	fail := map[string]error{}
+	a, calls := setup(t, fail)
+	a.bad = map[string]string{}
+	a.BackupDir = filepath.Join(t.TempDir(), "backups")
+	put(t, filepath.Join(a.Generated, "nginx", "example.com.conf"), golden(t, "plain.conf"))
+	site := filepath.Join(a.BackupDir, "example.com")
+	today := filepath.Join(site, time.Now().Format("2006-01-02")+".tar.gz")
+	put(t, today, []byte("nightly"))
+	job := func(domain string) string {
+		f := filepath.Join(a.Generated, "backup", "1.json")
+		os.Remove(f + ".failed")
+		put(t, f, []byte(`{"domain":"`+domain+`"}`))
+		a.jobs("backup", a.backupJob)
+		return f
+	}
+	// tar fails: the nightly backup of today is untouched and nothing is left lying around.
+	fail["tar"] = errors.New("exit status 2")
+	put(t, filepath.Join(site, "now.part"), []byte("half"))
+	if f := job("example.com"); !exists(f + ".failed") {
+		t.Fatal("a failed tar was reported as done")
+	}
+	if got, _ := os.ReadFile(today); string(got) != "nightly" || exists(filepath.Join(site, "now.part")) {
+		t.Fatalf("after a failed tar: %q", got)
+	}
+	delete(fail, "tar")
+	put(t, filepath.Join(site, "now.part"), []byte("fresh")) // what the faked tar would have written
+	if f := job("example.com"); exists(f) || exists(f+".failed") || !ran(calls, "tar --acls -czf "+filepath.Join(site, "now.part")+" -C /var/www/vhosts -- example.com") {
+		t.Fatalf("ran %q", *calls)
+	}
+	if got, _ := os.ReadFile(today); string(got) != "fresh" {
+		t.Fatalf("today's backup is %q", got)
+	}
+	if list, _ := os.ReadFile(filepath.Join(a.StatusDir, "backups", "example.com.json")); !strings.Contains(string(list), time.Now().Format("2006-01-02")) {
+		t.Errorf("panel list: %s", list)
+	}
+	if f := job("ghost.com"); !exists(f+".failed") || exists(filepath.Join(a.BackupDir, "ghost.com")) {
+		t.Error("backed up a site that does not exist")
 	}
 }

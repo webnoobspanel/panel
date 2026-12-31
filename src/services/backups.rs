@@ -3,8 +3,8 @@
 use super::databases::{self, Database};
 use super::domains::{domain_for, writable_domain_for, Domain};
 use super::{audit, Actor};
-use crate::error::{http, Res};
-use crate::provision::{write_db_restore_job, write_restore_job};
+use crate::error::{http, invalid, Res};
+use crate::provision::{write_backup_job, write_db_restore_job, write_restore_job};
 use crate::Cx;
 
 fn is_day(v: &str) -> bool {
@@ -42,6 +42,19 @@ pub fn db_restore(cx: Cx, actor: &Actor, id: i64, day: &str) -> Res<Database> {
     write_db_restore_job(cx, &database.name, day)?;
     audit(cx, actor, "backup.restore", Some(&format!("{} {day}", database.name)))?;
     Ok(database)
+}
+
+/// Asks the agent for a backup of the site's files right now. It becomes today's backup.
+pub fn now(cx: Cx, actor: &Actor, domain_id: i64) -> Res<Domain> {
+    let domain = writable_domain_for(cx, &actor.user, domain_id)?;
+    // One at a time per site: archiving is heavy, and a second request would only repeat the first.
+    let waiting = std::fs::read_dir(cx.app.cfg.generated_dir.join("backup")).ok().is_some_and(|dir| dir.flatten().any(|e| e.file_name().to_string_lossy().ends_with(&format!("-{}.json", domain.name))));
+    if waiting {
+        return invalid("A backup of this site is already being made.");
+    }
+    write_backup_job(cx, &domain.name)?;
+    audit(cx, actor, "backup.now", Some(&domain.name))?;
+    Ok(domain)
 }
 
 /// Asks the agent to replace the site's files with those of that day. Databases and mail stay as they are.

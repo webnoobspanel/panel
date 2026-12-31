@@ -240,6 +240,8 @@ if [ -f /panel ]; then
   check "panel: a second install into the same site is refused"             '[ "$(api POST /domains/$BID/wordpress "{\"title\":\"x\",\"admin_user\":\"editor\",\"admin_email\":\"editor@example.org\"}" | jq -r .error.status)" = 422 ] && [ -z "$(ls $G/apps)" ]'
   api DELETE /domains/$ID >/dev/null; agent
   check "panel: a deleted site is archived and no longer served"            '[ ! -e $V/$D ] && ls /var/lib/webnoobs-agent/archive/$D-*.tar.gz && [ "$(page $D)" != "from-panel $W" ]'
+  api POST /domains/$BID/backups >/dev/null; agent
+  check "panel: a backup asked for now is listed and holds the site's files"   '[ "$(api GET /domains/$BID/backups | jq -r ".data[0]")" = "$(date +%F)" ] && tar -tzf /var/lib/webnoobs-agent/backups/blog.example.net/$(date +%F).tar.gz | grep -q "httpdocs/wp-config.php" && [ ! -e /var/lib/webnoobs-agent/backups/blog.example.net/now.part ]'
   OLDPID=$(cat /run/php/php8.4-fpm.pid); api POST /server/services/restart '{"service":"php8.4-fpm"}' >/dev/null; agent
   check "panel: an admin restarts PHP from the panel, and sites still answer" '[ "$(cat /run/php/php8.4-fpm.pid)" != "$OLDPID" ] && page blog.example.net | grep -q "Panel Blog" && [ "$(api POST /server/services/restart "{\"service\":\"sshd.socket\"}" | jq -r .error.status)" = 422 ]'
   check "panel: no failed job"                                              '! ls $G/*/*.failed'

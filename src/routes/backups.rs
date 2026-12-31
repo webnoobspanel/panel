@@ -38,14 +38,21 @@ pub fn register(r: &mut Routes) {
             r#"
       {}
       <section class="card">
-        <div class="card-head"><h2>Backups</h2></div>
-        <p class="muted">The server keeps a copy of this site’s files from each of the last nights. Restoring puts the files back; databases and mail are not changed.</p>
+        <div class="card-head"><h2>Backups</h2>{}</div>
+        <p class="muted">The server keeps a copy of this site’s files from each of the last nights. Restoring puts the files back; databases and mail are not changed. A backup made now becomes today’s.</p>
         {}
       </section>"#,
             domain_head(&domain, "backups", user),
+            (!locked).then(|| post_button(rq, &format!("/domains/{}/backups/now", domain.id), "Back up now", Btn::default())),
             table
         );
         rq.page(&format!("Backups · {}", domain.name), "domains", body)
+    });
+
+    post(r, "/domains/:id/backups/now", |rq| {
+        let domain = backups::now(rq.cx, &rq.actor(), rq.id("id"))?;
+        rq.set_flash("ok", "Backup requested. It shows up here as today’s within a few minutes.")?;
+        Ok(Resp::redirect(&format!("/domains/{}/backups", domain.id)))
     });
 
     post(r, "/domains/:id/backups/restore", |rq| {

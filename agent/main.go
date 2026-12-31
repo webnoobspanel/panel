@@ -113,6 +113,7 @@ func (a *Agent) Pass() {
 	a.jobs("apps", a.appJob)
 	a.jobs("certs", a.certJob)
 	a.jobs("services", a.serviceJob)
+	a.jobs("backup", a.backupJob)
 	a.removed()
 	a.syncProtect()
 	a.pluginJobs()
@@ -307,7 +308,7 @@ func countVisits(logFile, statsFile string) error {
 	first := make([]byte, 64)
 	n, _ := io.ReadFull(f, first)
 	sum := sha256.Sum256(first[:n])
-	if head := hex.EncodeToString(sum[:8]); st.Size() < s.Offset || s.Offset > 0 && n == 64 && head != s.Head {
+	if head := hex.EncodeToString(sum[:8]); st.Size() < s.Offset || s.Head != "" && n == 64 && head != s.Head {
 		s.Offset, s.Head = 0, head
 	} else if n == 64 {
 		s.Head = head
@@ -978,7 +979,8 @@ func poolLimits(conf []byte) string {
 	}
 	// nginx waits this long for PHP, so PHP may work this long.
 	if m := timeRe.FindSubmatch(conf); m != nil {
-		out += fmt.Sprintf("php_admin_value[max_execution_time] = %s\n", m[1])
+		// php_value, not admin: an application may still ask for more or less (WordPress does for updates).
+		out += fmt.Sprintf("php_value[max_execution_time] = %s\n", m[1])
 	}
 	return out
 }
@@ -1538,6 +1540,49 @@ func (a *Agent) syncForwards() {
 // that was deleted are left alone.
 // shortcut: runs inside the pass, so panel changes wait while a large site is archived; give it its own timer unit if that hurts.
 // shortcut: mailboxes are not included (the agent does not know where Dovecot stores them), back up the mail directory yourself.
+// publishBackups tells the panel which days a site has a backup for, so it can offer them for a restore.
+func (a *Agent) publishBackups(name string) {
+	days := []string{}
+	kept, _ := filepath.Glob(filepath.Join(a.BackupDir, name, "20*.tar.gz"))
+	for _, k := range kept {
+		days = append(days, strings.TrimSuffix(filepath.Base(k), ".tar.gz"))
+	}
+	raw, _ := json.Marshal(days)
+	if err := writeAtomic(filepath.Join(a.StatusDir, "backups", name+".json"), raw, 0o644); err != nil {
+		log.Printf("backup: %v", err)
+	}
+}
+
+// backupJob makes today's backup of one site's files right now, for someone
+// about to change the site. Today's nightly one, if there is one, is replaced
+// only once the new archive is complete.
+func (a *Agent) backupJob(raw []byte) error {
+	var job struct{ Domain string }
+	if err := json.Unmarshal(raw, &job); err != nil {
+		return err
+	}
+	if !validHostname(job.Domain) || !exists(filepath.Join(a.Generated, "nginx", job.Domain+".conf")) {
+		return errors.New("no such site")
+	}
+	if a.BackupDir == "" {
+		return errors.New("backups are off")
+	}
+	dir := filepath.Join(a.BackupDir, job.Domain)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	part := filepath.Join(dir, "now.part")
+	if _, err := run("", "tar", "--acls", "-czf", part, "-C", a.Vhosts, "--", job.Domain); err != nil {
+		os.Remove(part)
+		return err
+	}
+	if err := os.Rename(part, filepath.Join(dir, time.Now().Format("2006-01-02")+".tar.gz")); err != nil {
+		return err
+	}
+	a.publishBackups(job.Domain)
+	return nil
+}
+
 func (a *Agent) backup(now time.Time) {
 	day := now.Format("2006-01-02")
 	stamp := filepath.Join(a.BackupDir, "last-run")
@@ -1571,16 +1616,7 @@ func (a *Agent) backup(now time.Time) {
 			dir := filepath.Join(a.BackupDir, name)
 			// --acls: the panel and nginx reach a site through ACLs, a restore must bring them back.
 			one(dir, []string{"tar", "--acls", "-czf", filepath.Join(dir, day+".tar.gz"), "-C", a.Vhosts, "--", name})
-			// Tell the panel which days exist, so it can offer them for a restore.
-			days := []string{}
-			kept, _ := filepath.Glob(filepath.Join(dir, "20*.tar.gz"))
-			for _, k := range kept {
-				days = append(days, strings.TrimSuffix(filepath.Base(k), ".tar.gz"))
-			}
-			raw, _ := json.Marshal(days)
-			if err := writeAtomic(filepath.Join(a.StatusDir, "backups", name+".json"), raw, 0o644); err != nil {
-				log.Printf("backup: %v", err)
-			}
+			a.publishBackups(name)
 		}
 	}
 	dump := filepath.Join(a.BackupDir, "databases", day+".sql")
@@ -2063,7 +2099,7 @@ func (a *Agent) pluginJobs() {
 	for _, d := range dirs {
 		kind := d.Name()
 		switch kind {
-		case "nginx", "databases", "mail", "removed", "cron", "restore", "sftp", "forwards", "protect", "apps", "certs", "services":
+		case "nginx", "databases", "mail", "removed", "cron", "restore", "sftp", "forwards", "protect", "apps", "certs", "services", "backup":
 			continue
 		}
 		if !d.IsDir() || !kindRe.MatchString(kind) || !exists(filepath.Join(a.Plugins, kind)) {

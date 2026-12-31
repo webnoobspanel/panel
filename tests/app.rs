@@ -1137,3 +1137,22 @@ fn php_run_time_and_error_display_are_per_site_settings() {
     alice.post(&settings, &[("php_version", "8.3")]);
     assert!(conf().contains("fastcgi_read_timeout 300s;") && !conf().contains("display_errors"));
 }
+
+#[test]
+fn a_backup_can_be_asked_for_now_but_only_one_at_a_time() {
+    let site = site();
+    let id = with_alice_domain(&site);
+    let mut alice = site.login("alice");
+    let url = format!("/domains/{id}/backups/now");
+    assert!(alice.get(&format!("/domains/{id}/backups")).text.contains("Back up now"));
+    site.login("mallory").post(&url, &[]);
+    assert!(site.generated("backup").is_empty());
+    alice.post(&url, &[]);
+    alice.post(&url, &[]);
+    let jobs = site.generated("backup");
+    assert!(jobs.len() == 1 && jobs[0].1.contains(r#""domain":"alice-shop.com""#), "{jobs:?}");
+    // Once the agent has taken the job, the next one is accepted.
+    fs::remove_file(site.dir.join("generated/backup").join(&jobs[0].0)).unwrap();
+    alice.post(&url, &[]);
+    assert_eq!(site.generated("backup").len(), 1);
+}

@@ -246,6 +246,10 @@ pub fn routes() -> Router<ApiRoute> {
 
     // ---- backups ----
     def!("GET", "/domains/:id/backups", "List the days a backup of the site's files exists for.", false, |c| ok(json!(backups::list(c.cx, c.actor, c.id("id"))?.1)));
+    def!("POST", "/domains/:id/backups", "Make a backup of the site's files now. It becomes today's backup and replaces the nightly one of today.", false, |c| {
+        backups::now(c.cx, c.actor, c.id("id"))?;
+        ok(json!({ "queued": true }))
+    });
     def!("POST", "/domains/:id/backups/restore", "Put the site's files back from a backup. Body: day (YYYY-MM-DD).", false, |c| {
         let day = v::s(c.body.get("day"));
         let domain = backups::restore(c.cx, c.actor, c.id("id"), &day)?;
