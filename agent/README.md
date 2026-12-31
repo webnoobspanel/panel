@@ -46,7 +46,7 @@ from the repository root.
 | `removed/<domain>.json` | Site directory is archived to `/var/lib/webnoobs-agent/archive/` and only then deleted. Skipped if the domain was added again |
 | `<kind>/*.json`, anything else | Handed to the plugin named `<kind>` |
 
-A site's scheduled tasks in `/etc/cron.d` are readable by root only, and its nginx logs are closed to other accounts (mode 0640) within a minute of their first line. The status folder is readable by root and the panel's group only (it names every customer's sites, mailboxes and databases); the agent sets that at start.
+The lists of mailboxes and forwards in `/etc/webnoobs/mail` are readable by root and Postfix's group only (`-postfix-group`, default `postfix`). A site's scheduled tasks in `/etc/cron.d` are readable by root only, and its nginx logs are closed to other accounts (mode 0640) within a minute of their first line. The status folder is readable by root and the panel's group only (it names every customer's sites, mailboxes and databases); the agent sets that at start.
 
 For every site the agent writes `/var/lib/webnoobs-agent/status/<domain>.json`
 (`applied`, or `failed` with the reason). The panel shows it on the domain page

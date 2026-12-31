@@ -38,13 +38,14 @@ import (
 )
 
 type Agent struct {
-	Generated, Vhosts, KeyFile, NginxDir, PHPDir, LEDir, Archive, Plugins, MailDir, ACMEEmail, WebUser, PanelUser, CronDir, BackupDir, StatusDir, DKIMUser, DovecotGroup, VmailDir, NginxLogs, ProtectDir, ProtectConf, WordPressURL, SFTPKeys string
-	BackupKeep                                                                                                                                                                                                                                 int
+	Generated, Vhosts, KeyFile, NginxDir, PHPDir, LEDir, Archive, Plugins, MailDir, ACMEEmail, WebUser, PanelUser, CronDir, BackupDir, StatusDir, DKIMUser, DovecotGroup, PostfixGroup, VmailDir, NginxLogs, ProtectDir, ProtectConf, WordPressURL, SFTPKeys string
+	BackupKeep                                                                                                                                                                                                                                               int
 
 	healthAt     time.Time
 	usageAt      time.Time
 	catchAllDone bool
 	statusClosed bool
+	mailClosed   bool
 
 	logsAt   time.Time
 	bad      map[string]string // input path -> content that already failed, so a broken file is logged once
@@ -82,6 +83,7 @@ func main() {
 	flag.StringVar(&a.BackupDir, "backup-dir", "/var/lib/webnoobs-agent/backups", "where the nightly backups go; empty turns them off")
 	flag.IntVar(&a.BackupKeep, "backup-keep", 7, "how many nightly backups to keep")
 	flag.StringVar(&a.DKIMUser, "dkim-user", "opendkim", "user that must be able to read the DKIM keys; empty leaves them to root")
+	flag.StringVar(&a.PostfixGroup, "postfix-group", "postfix", "group that must be able to read the lists of mailboxes and forwards; empty leaves them readable by everyone")
 	flag.StringVar(&a.DovecotGroup, "dovecot-group", "dovecot", "group that must be able to read the mailbox password file; empty leaves it to root")
 	flag.StringVar(&a.ProtectDir, "protect-dir", "/etc/webnoobs/protect", "where the logins of password-protected folders are kept")
 	flag.StringVar(&a.SFTPKeys, "sftp-keys-dir", "/etc/webnoobs/sftp-keys", "where the public SSH keys of the sites' SFTP logins are kept, one file per account (sshd's AuthorizedKeysFile points here)")
@@ -145,6 +147,10 @@ func (a *Agent) Pass() {
 		}
 	}
 	a.syncNginx()
+	if !a.mailClosed {
+		a.mailClosed = true
+		a.closeMailLists() // lists written before this was the rule
+	}
 	a.syncCron()
 	a.jobs("databases", a.databaseJob)
 	a.jobs("mail", a.mailJob)
@@ -494,6 +500,28 @@ func readInput(file string) ([]byte, error) {
 		return nil, fmt.Errorf("%s: not a small regular file", file)
 	}
 	return os.ReadFile(file)
+}
+
+// closeMailLists takes every customer's addresses and forward targets out of
+// other accounts' reach: Postfix's group reads them, nobody else. A list whose
+// group cannot be set stays open, or mail would stop.
+// shortcut: a rewritten list is open for the moment before this runs, write it closed from the start if that matters.
+func (a *Agent) closeMailLists() {
+	if a.PostfixGroup == "" {
+		return
+	}
+	for _, m := range []string{"mailboxes", "domains", "forwards", "forward-domains"} {
+		for _, file := range []string{filepath.Join(a.MailDir, m), filepath.Join(a.MailDir, m+".db")} {
+			if !exists(file) {
+				continue
+			}
+			if _, err := run("", "chown", "root:"+a.PostfixGroup, file); err != nil {
+				log.Printf("mail: %v (%s stays readable for every account on the server)", err, file)
+				continue
+			}
+			os.Chmod(file, 0o640)
+		}
+	}
 }
 
 func writeAtomic(file string, data []byte, mode os.FileMode) error {
@@ -1472,6 +1500,7 @@ func (a *Agent) mailJob(raw []byte) error {
 			return err
 		}
 	}
+	a.closeMailLists()
 	a.hook("mail-"+job.Action, map[string]any{"address": job.Address})
 	return nil
 }
@@ -1721,6 +1750,7 @@ func (a *Agent) syncForwards() {
 	if !changed {
 		return
 	}
+	defer a.closeMailLists()
 	for _, m := range []string{"forwards", "forward-domains"} {
 		if _, err := run("", "postmap", filepath.Join(a.MailDir, m)); err != nil {
 			log.Printf("forwards: %v", err)

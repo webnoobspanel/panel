@@ -316,7 +316,7 @@ func TestDatabaseJob(t *testing.T) {
 
 func TestMailJob(t *testing.T) {
 	a, calls := setup(t, nil)
-	a.DovecotGroup = "dovecot"
+	a.DovecotGroup, a.PostfixGroup = "dovecot", "postfix"
 	n := 0
 	job := func(body string) {
 		n++
@@ -333,6 +333,10 @@ func TestMailJob(t *testing.T) {
 	}
 	if m, _ := os.ReadFile(filepath.Join(a.MailDir, "mailboxes")); string(m) != "info@example.com example.com/info/\n" || !ran(calls, "postmap") {
 		t.Fatalf("mailboxes: %s", m)
+	}
+	// The list of addresses is for Postfix, not for every account on the server.
+	if st, _ := os.Stat(filepath.Join(a.MailDir, "mailboxes")); !ran(calls, "chown root:postfix "+filepath.Join(a.MailDir, "mailboxes")) || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o640) {
+		t.Errorf("mailbox list is %v; ran %q", st.Mode().Perm(), *calls)
 	}
 
 	// Quota change without a password keeps the hash.
