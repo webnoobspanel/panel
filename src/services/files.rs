@@ -42,6 +42,7 @@ pub fn write(cx: Cx, actor: &Actor, domain_id: i64, path: &str, contents: Option
         return http(400, "Pick a file.");
     }
     let Some(Value::String(contents)) = contents else { return invalid("contents must be a string.") };
+    super::plan::check_disk(cx, domain.user_id)?;
     files::write_text(&docroot(&cx.app.cfg, &domain.name)?, &rel, &contents.replace("\r\n", "\n"), create)?;
     audit(cx, actor, if create { "file.create" } else { "file.save" }, Some(&format!("{}/{rel}", domain.name)))?;
     Ok((domain, rel))
@@ -59,6 +60,7 @@ pub fn upload(cx: Cx, actor: &Actor, domain_id: i64, dir: &str, upload: Option<&
     if bytes.len() > crate::config::MAX_UPLOAD_BYTES {
         return http(413, "Request is too large.");
     }
+    super::plan::check_disk(cx, domain.user_id)?;
     // Some browsers send the whole local path.
     let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let rel = join(&clean(dir)?, &v::file_name(name)?);

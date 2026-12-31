@@ -42,6 +42,7 @@ pub fn install_wordpress(cx: Cx, actor: &Actor, domain_id: i64, input: &Input) -
         return invalid("The user name needs 3 to 32 letters, digits, dots, dashes or underscores.");
     }
     let admin_email = v::email(&v::s(input.get("admin_email")))?.to_lowercase();
+    super::plan::check_disk(cx, domain.user_id)?;
     // WordPress would overwrite what is there, so only the page every new site starts with may be in the way.
     let entries = list_dir(&docroot(&cx.app.cfg, &domain.name)?, "")?;
     if entries.iter().any(|e| e.name != "index.html" && e.name != ".well-known") {

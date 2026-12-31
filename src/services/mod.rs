@@ -22,6 +22,7 @@ pub fn agent_health(cfg: &crate::config::Config) -> Option<(i64, Vec<(String, St
 pub mod aliases;
 pub mod apps;
 pub mod forwards;
+pub mod plan;
 pub mod protect;
 pub mod mailboxes;
 pub mod tokens;

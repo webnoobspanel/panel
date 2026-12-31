@@ -34,6 +34,7 @@ cargo test                                                         # unit, end-t
 | Databases | MySQL DB + user per database, username-prefixed. The generated password is shown once |
 | Files | Browse, upload and download (up to 32 MB), create, edit text files and folders, delete. Confined to the domain's `httpdocs` |
 | Users | Create admins/customers with one-time passwords, reset, unlock, suspend (signs out + takes sites offline), delete |
+| Plans | Per customer: how many domains, mailboxes and databases, and how much web space for all sites together. The dashboard shows the customer what is used |
 | Account | Change password, TOTP 2FA with recovery codes, see and revoke active sessions, API tokens |
 | API | Every action above over JSON, with idempotent creates for billing retries |
 | Activity | Audit log of every sign-in attempt and change, with IP |
@@ -161,6 +162,7 @@ The schema is versioned (`PRAGMA user_version`). On start, the panel applies any
 - **Run behind a TLS reverse proxy** (nginx, Caddy). The panel itself only speaks plain HTTP and has no slow-request timeouts of its own; the proxy provides both. Set `PANEL_TRUST_PROXY=1` and `PANEL_ORIGIN`, and make sure the proxy *overwrites* `X-Forwarded-For`. Allow request bodies of 33 MB there (nginx: `client_max_body_size 33m;`), or uploads in the file manager stop at the proxy's own limit.
 - **One request at a time** touches the database (a single SQLite connection). Fine for a panel; not built for hundreds of concurrent users.
 - **File manager runs as the panel user.** On a shared box, file operations should drop to each site's own system user (via the agent) so a customer with SSH can't race a directory swap between the path check and the write.
+- **The web space limit is not a disk quota.** When a customer's sites reach it, the panel refuses uploads, new files, new sites and app installs. PHP scripts and SFTP can still write. The measurement is the agent's hourly one. Use file system quotas if you need a hard limit.
 - **Rate limits live in memory**, so they reset on restart and aren't shared between processes. Run one instance, or move them to SQLite or Redis.
 - **No QR code for 2FA.** The key is shown as text plus an `otpauth://` link. A QR encoder would be the first dependency.
 

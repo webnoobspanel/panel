@@ -991,3 +991,57 @@ fn the_logs_page_shows_the_visitors_the_agent_counted() {
     let mut mallory = site.login("mallory");
     assert_eq!(mallory.get(&format!("/domains/{id}/logs")).status, 404);
 }
+
+#[test]
+fn a_customers_plan_limits_mailboxes_databases_and_web_space() {
+    let site = site();
+    let id = with_alice_domain(&site);
+    let alice_id = site.count("SELECT id FROM users WHERE username = 'alice'");
+    site.user("root", "admin");
+    let mut root = site.login("root");
+    let mut alice = site.login("alice");
+
+    // Only an admin changes a plan, and nonsense is refused.
+    let plan = format!("/users/{alice_id}/plan");
+    assert_eq!(alice.get(&plan).status, 404);
+    alice.post(&plan, &[("max_domains", "99"), ("max_mailboxes", "99"), ("max_databases", "99"), ("disk_mb", "0")]);
+    assert!(root.get(&plan).text.contains(r#"name="max_mailboxes" value="100""#));
+    root.post(&plan, &[("max_domains", "5"), ("max_mailboxes", "-1"), ("max_databases", "1"), ("disk_mb", "1")]);
+    assert_eq!(site.count("SELECT max_mailboxes * 1000 + max_databases FROM users WHERE username = 'alice'"), 100_020);
+    root.post(&plan, &[("max_domains", "5"), ("max_mailboxes", "1"), ("max_databases", "1"), ("disk_mb", "1")]);
+    assert_eq!(site.count("SELECT max_mailboxes * 1000 + max_databases * 10 + disk_mb FROM users WHERE username = 'alice'"), 1011);
+    // A refused form goes back with a message.
+    fn said(c: &mut Client, r: Reply) -> String {
+        c.get(r.location()).text
+    }
+
+    let mail = format!("/domains/{id}/mail");
+    assert_eq!(alice.post(&mail, &[("local_part", "one"), ("password", "a long enough pass phrase")]).status, 303);
+    let r = alice.post(&mail, &[("local_part", "two"), ("password", "a long enough pass phrase")]);
+    assert!(said(&mut alice, r).contains("This plan allows 1 mailboxes."));
+    assert_eq!(alice.post("/databases", &[("name", "one")]).status, 200);
+    let r = alice.post("/databases", &[("name", "two")]);
+    assert!(said(&mut alice, r).contains("This plan allows 1 databases."));
+    assert_eq!((site.count("SELECT COUNT(*) FROM mailboxes"), site.count("SELECT COUNT(*) FROM databases")), (1, 1));
+
+    // The dashboard shows what is used. Below the limit files can be added; at the limit they cannot,
+    // but deleting still works. Another customer's sites do not count.
+    std::fs::create_dir_all(site.dir.join("status")).unwrap();
+    let usage = |kb: u32| std::fs::write(site.dir.join("status/usage.json"), format!(r#"{{"at":1,"kb":{{"alice-shop.com":{kb},"other.com":999999}}}}"#)).unwrap();
+    usage(512);
+    let home = alice.get("/").text;
+    assert!(home.contains("1 / 1") && home.contains("512 KB / 1.0 MB"), "{home}");
+    assert_eq!(alice.post(&format!("/domains/{id}/files/new"), &[("dir", ""), ("name", "a.txt")]).status, 303);
+    usage(1024);
+    let r = alice.post(&format!("/domains/{id}/files/new"), &[("dir", ""), ("name", "b.txt")]);
+    assert!(said(&mut alice, r).contains("web space are used up"));
+    let r = alice.upload(&format!("/domains/{id}/files/upload"), &[("dir", "")], "c.png", &[1]);
+    assert!(said(&mut alice, r).contains("web space are used up"));
+    let r = alice.post("/domains", &[("name", "alice-two.com"), ("php_version", "8.3")]);
+    assert!(said(&mut alice, r).contains("web space are used up"));
+    assert_eq!(site.count("SELECT COUNT(*) FROM domains"), 1);
+    assert_eq!(alice.post(&format!("/domains/{id}/files/delete"), &[("path", "a.txt")]).status, 303);
+
+    // Admins have no plan.
+    assert!(!root.get("/").text.contains(" / "));
+}

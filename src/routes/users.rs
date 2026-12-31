@@ -50,7 +50,8 @@ fn index(rq: &Rq) -> Res<Resp> {
                 html!(r#"<a class="button small secondary" href="/account">You</a>"#)
             } else {
                 html!(
-                    "\n                {}\n                {}\n                {}\n                {}",
+                    "\n                {}\n                {}\n                {}\n                {}\n                {}",
+                    (u.role == "customer").then(|| html!(r#"<a class="button small secondary" href="{}/plan">Plan</a>"#, base)),
                     locked.then(|| post_button(rq, &format!("{base}/unlock"), "Unlock", Btn::default())),
                     post_button(
                         rq,
@@ -151,6 +152,43 @@ pub fn register(r: &mut Routes) {
         }
         let (row, password) = users::create(rq.cx, &rq.actor(), &input)?;
         one_time_password_page(rq, "User created", &row.username, &password.unwrap_or_default())
+    });
+
+    get(r, "/users/:id/plan", |rq| {
+        let u = users::get(rq.cx, &rq.actor(), rq.id("id"))?;
+        let body = html!(
+            r#"
+      {}
+      <form method="post" action="/users/{}/plan" class="card form">
+        {}
+        <div class="grid-fields">
+          <label>Domain limit <input name="max_domains" value="{}" required inputmode="numeric" maxlength="4" class="mono"></label>
+          <label>Mailbox limit <input name="max_mailboxes" value="{}" required inputmode="numeric" maxlength="5" class="mono"></label>
+          <label>Database limit <input name="max_databases" value="{}" required inputmode="numeric" maxlength="4" class="mono"></label>
+          <label>Web space in MB <input name="disk_mb" value="{}" required inputmode="numeric" maxlength="8" class="mono"></label>
+        </div>
+        <p class="hint">Web space counts all of the customer's sites together; 0 means no limit. When it is used up the panel refuses uploads, new files and new sites. What exists already is never deleted by a lower limit.</p>
+        <div class="actions"><button class="button primary" type="submit">Save plan</button> <a class="button secondary" href="/users">Cancel</a></div>
+      </form>"#,
+            page_head(text(&format!("Plan · {}", u.username)), Head::default()),
+            u.id,
+            csrf_field(rq),
+            u.max_domains,
+            u.max_mailboxes,
+            u.max_databases,
+            u.disk_mb
+        );
+        rq.page(&format!("Plan · {}", u.username), "users", body)
+    });
+
+    post(r, "/users/:id/plan", |rq| {
+        let mut input = Input::new();
+        for field in ["max_domains", "max_mailboxes", "max_databases", "disk_mb"] {
+            input.insert(field.into(), json!(rq.f(field)));
+        }
+        let row = users::update(rq.cx, &rq.actor(), rq.id("id"), &input)?;
+        rq.set_flash("ok", &format!("The plan of {} is saved.", row.username))?;
+        Ok(Resp::redirect("/users"))
     });
 
     post(r, "/users/:id/reset", |rq| {

@@ -9,7 +9,6 @@ use crate::Cx;
 use rusqlite::{params, Row};
 use serde_json::{json, Value};
 
-const MAX_DATABASES: i64 = 20;
 
 pub struct Database {
     pub id: i64,
@@ -94,9 +93,7 @@ pub fn create(cx: Cx, actor: &Actor, input: &Input) -> Res<(Database, String)> {
         }
         domain_id = Some(id);
     }
-    if db::count(cx.db, "SELECT COUNT(*) FROM databases WHERE user_id = ?", [owner_id])? >= MAX_DATABASES {
-        return invalid(format!("An account can have at most {MAX_DATABASES} databases."));
-    }
+    super::plan::check_databases(cx, owner_id)?;
     if db::exists(cx.db, "SELECT 1 FROM databases WHERE name = ?", [&name])? {
         return http(409, "A database with that name already exists.");
     }

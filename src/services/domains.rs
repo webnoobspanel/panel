@@ -226,6 +226,7 @@ pub fn create(cx: Cx, actor: &Actor, input: &Input) -> Res<Domain> {
         return invalid(format!("This plan allows {max_domains} domains."));
     }
     super::aliases::check_free(cx, &name)?;
+    super::plan::check_disk(cx, owner_id)?;
     // Until the agent has cleared out the previous site of that name, a new owner would inherit its files and backups.
     if cx.app.cfg.generated_dir.join("removed").join(format!("{name}.json")).exists() {
         return http(409, "That domain was just removed and is still being cleared out. Try again in a minute.");

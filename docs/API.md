@@ -59,7 +59,7 @@ POST /api/v1/domains          Idempotency-Key: order-1042-domain
 
 Email the customer the temporary password (they must change it at first sign-in) and the DNS records to set. If you'd rather set the password yourself, pass `"password"` on user creation; then nothing is returned and no change is forced.
 
-**Plan change:** `PATCH /api/v1/users/7` with `{"max_domains": 10}`.
+**Plan change:** `PATCH /api/v1/users/7` with `{"max_domains": 10, "max_mailboxes": 50, "max_databases": 10, "disk_mb": 5000}` (any subset).
 
 **Overdue (suspend):** `POST /api/v1/users/7/suspend`. This signs the customer out, blocks their login and tokens, and serves `503` on all their sites. Each domain keeps its own status, so unsuspending restores exactly what was there.
 
@@ -84,8 +84,8 @@ Email the customer the temporary password (they must change it at first sign-in)
 | GET | `/domains/:id/backups` | Days a nightly backup of the site's files exists for |
 | POST | `/domains/:id/backups/restore` | `day` (`YYYY-MM-DD`). Files only; databases and mail stay |
 | GET | `/server` | admin. Uptime, load, memory, panel version, and `agent` (`seen_at`, `services`; `null` if it never reported) |
-| GET, POST | `/users` | admin. POST: `username`, `email`, `role?`, `max_domains?`, `password?` |
-| GET, PATCH, DELETE | `/users/:id` | admin. PATCH: `email`, `max_domains` |
+| GET, POST | `/users` | admin. POST: `username`, `email`, `role?`, `max_domains?`, `max_mailboxes?`, `max_databases?`, `disk_mb?`, `password?` |
+| GET, PATCH, DELETE | `/users/:id` | admin. PATCH: `email` and the plan: `max_domains`, `max_mailboxes`, `max_databases`, `disk_mb` (web space of all sites together in MB, 0 = no limit; the panel then refuses uploads, new files and new sites) |
 | POST | `/users/:id/suspend`, `/unsuspend`, `/reset-password`, `/unlock` | admin |
 | GET, POST | `/domains` | `?owner_id=` filter (admin). POST: `name`, `php_version?`, `owner_id?` (admin) |
 | GET, PATCH, DELETE | `/domains/:id` | PATCH: `php_version`, `ssl_enabled`, `force_https`, `upload_mb` (8, 32, 64, 128, 256), `php_memory_mb` (128, 256, 512, 1024). `disk_bytes` (measured hourly by the agent, `null` until then), `agent_state` in the answer: `applied`, `failed` or `pending` |

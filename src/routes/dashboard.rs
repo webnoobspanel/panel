@@ -29,9 +29,19 @@ pub fn register(r: &mut Routes) {
             |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?)),
         )?;
 
-        let mut stats = vec![("Domains", domains.len() as i64, "/domains"), ("Mailboxes", mailboxes, "/domains"), ("Databases", databases, "/databases")];
+        // Customers see how much of their plan is used.
+        let plan = crate::services::plan::usage(cx, user.id)?;
+        let of = |n: i64, max: Option<i64>| max.map_or(n.to_string(), |max| format!("{n} / {max}"));
+        let mut stats = vec![
+            ("Domains", of(domains.len() as i64, plan.as_ref().map(|p| p.domains.1)), "/domains"),
+            ("Mailboxes", of(mailboxes, plan.as_ref().map(|p| p.mailboxes.1)), "/domains"),
+            ("Databases", of(databases, plan.as_ref().map(|p| p.databases.1)), "/databases"),
+        ];
         if user.is_admin {
-            stats.push(("Customers", db::count(cx.db, "SELECT COUNT(*) FROM users WHERE role = 'customer'", [])?, "/users"));
+            stats.push(("Customers", db::count(cx.db, "SELECT COUNT(*) FROM users WHERE role = 'customer'", [])?.to_string(), "/users"));
+        }
+        if let Some(p) = plan.as_ref().filter(|p| p.disk.1 > 0) {
+            stats.push(("Web space", format!("{} / {}", format_bytes(p.disk.0), format_bytes((p.disk.1 as u64) << 20)), "/domains"));
         }
         let stats: Vec<Html> = stats.iter().map(|(label, n, href)| html!(r#"<a class="stat" href="{}"><span class="n">{}</span><span class="label">{}</span></a>"#, href, n, tr(label))).collect();
 

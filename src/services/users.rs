@@ -23,6 +23,9 @@ pub struct UserRow {
     pub totp_enabled: bool,
     pub must_change_password: bool,
     pub max_domains: i64,
+    pub max_mailboxes: i64,
+    pub max_databases: i64,
+    pub disk_mb: i64,
     pub created_at: i64,
     pub last_login_at: Option<i64>,
     pub domain_count: Option<i64>,
@@ -39,6 +42,9 @@ pub fn map(r: &Row) -> rusqlite::Result<UserRow> {
         totp_enabled: r.get("totp_enabled")?,
         must_change_password: r.get("must_change_password")?,
         max_domains: r.get("max_domains")?,
+        max_mailboxes: r.get("max_mailboxes")?,
+        max_databases: r.get("max_databases")?,
+        disk_mb: r.get("disk_mb")?,
         created_at: r.get("created_at")?,
         last_login_at: r.get("last_login_at")?,
         domain_count: r.get("domain_count").ok(),
@@ -57,6 +63,9 @@ pub fn serialize(u: &UserRow) -> Value {
         "two_factor": u.totp_enabled,
         "must_change_password": u.must_change_password,
         "max_domains": u.max_domains,
+        "max_mailboxes": u.max_mailboxes,
+        "max_databases": u.max_databases,
+        "disk_mb": u.disk_mb,
         "created_at": iso(u.created_at),
         "last_login_at": u.last_login_at.map(iso),
     });
@@ -98,6 +107,19 @@ fn max_domains(input: &Input) -> Res<i64> {
     v::int(&v::s(input.get("max_domains")), 0, 1000, "domain limit")
 }
 
+/// The other plan limits: (field, highest value, label, value when it is not given).
+const LIMITS: [(&str, i64, &str); 3] = [("max_mailboxes", 10_000, "mailbox limit"), ("max_databases", 1000, "database limit"), ("disk_mb", 10_000_000, "web space")];
+
+fn limits(input: &Input, current: [i64; 3], given: fn(&Input, &str) -> bool) -> Res<[i64; 3]> {
+    let mut out = current;
+    for (i, (field, max, label)) in LIMITS.iter().enumerate() {
+        if given(input, field) {
+            out[i] = v::int(&v::s(input.get(*field)), 0, *max, label)?;
+        }
+    }
+    Ok(out)
+}
+
 /// If no password is given, a temporary one is generated, returned once, and
 /// must be changed at first sign-in.
 pub fn create(cx: Cx, actor: &Actor, input: &Input) -> Res<(UserRow, Option<String>)> {
@@ -106,6 +128,7 @@ pub fn create(cx: Cx, actor: &Actor, input: &Input) -> Res<(UserRow, Option<Stri
     let email = v::email(&v::s(input.get("email")))?;
     let role = if v::has(input, "role") { v::one_of(&v::s(input.get("role")), &["customer", "admin"], "role")? } else { "customer".into() };
     let limit = if v::filled(input, "max_domains") { max_domains(input)? } else { 5 };
+    let [mailboxes, databases, disk_mb] = limits(input, [100, 20, 0], v::filled)?;
     if db::exists(cx.db, "SELECT 1 FROM users WHERE username = ?", [&username])? {
         return http(409, "That username is taken.");
     }
@@ -114,8 +137,8 @@ pub fn create(cx: Cx, actor: &Actor, input: &Input) -> Res<(UserRow, Option<Stri
     let password = if chosen { v::password(&v::s(input.get("password")), Some(&username))? } else { generate_password(20) };
     db::exec(
         cx.db,
-        "INSERT INTO users (username, email, password_hash, role, must_change_password, max_domains, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        params![username, email, hash_password(&password), role, !chosen, limit, now()],
+        "INSERT INTO users (username, email, password_hash, role, must_change_password, max_domains, max_mailboxes, max_databases, disk_mb, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        params![username, email, hash_password(&password), role, !chosen, limit, mailboxes, databases, disk_mb, now()],
     )?;
     let id = cx.db.last_insert_rowid();
     audit(cx, actor, "user.create", Some(&format!("{username} ({role})")))?;
@@ -126,8 +149,9 @@ pub fn update(cx: Cx, actor: &Actor, id: i64, input: &Input) -> Res<UserRow> {
     let row = get(cx, actor, id)?;
     let email = if v::has(input, "email") { v::email(&v::s(input.get("email")))? } else { row.email };
     let limit = if v::has(input, "max_domains") { max_domains(input)? } else { row.max_domains };
-    db::exec(cx.db, "UPDATE users SET email = ?, max_domains = ? WHERE id = ?", params![email, limit, row.id])?;
-    audit(cx, actor, "user.update", Some(&format!("{} max_domains={limit}", row.username)))?;
+    let [mailboxes, databases, disk_mb] = limits(input, [row.max_mailboxes, row.max_databases, row.disk_mb], v::has)?;
+    db::exec(cx.db, "UPDATE users SET email = ?, max_domains = ?, max_mailboxes = ?, max_databases = ?, disk_mb = ? WHERE id = ?", params![email, limit, mailboxes, databases, disk_mb, row.id])?;
+    audit(cx, actor, "user.update", Some(&format!("{} max_domains={limit} max_mailboxes={mailboxes} max_databases={databases} disk_mb={disk_mb}", row.username)))?;
     get(cx, actor, id)
 }
 

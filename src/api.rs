@@ -106,7 +106,7 @@ pub fn routes() -> Router<ApiRoute> {
 
     // ---- users (admin) ----
     def!("GET", "/users", "List all users.", true, |c| ok(users::list(c.cx, c.actor)?.iter().map(users::serialize).collect()));
-    def!("POST", "/users", "Create a user. Body: username, email, role?, max_domains?, password?. Without a password, a temporary one is returned once.", true, |c| {
+    def!("POST", "/users", "Create a user. Body: username, email, role?, max_domains?, max_mailboxes?, max_databases?, disk_mb?, password?. Without a password, a temporary one is returned once.", true, |c| {
         let (row, password) = users::create(c.cx, c.actor, &c.body)?;
         let data = users::serialize(&row);
         created(match password {
@@ -115,7 +115,7 @@ pub fn routes() -> Router<ApiRoute> {
         })
     });
     def!("GET", "/users/:id", "Get a user.", true, |c| ok(users::serialize(&users::get(c.cx, c.actor, c.id("id"))?)));
-    def!("PATCH", "/users/:id", "Update email and/or max_domains.", true, |c| ok(users::serialize(&users::update(c.cx, c.actor, c.id("id"), &c.body)?)));
+    def!("PATCH", "/users/:id", "Update email and/or the plan: max_domains, max_mailboxes, max_databases, disk_mb (web space in MB, 0 = no limit).", true, |c| ok(users::serialize(&users::update(c.cx, c.actor, c.id("id"), &c.body)?)));
     def!("POST", "/users/:id/suspend", "Suspend: signs out, blocks login and tokens, takes all sites offline.", true, |c| {
         ok(users::serialize(&users::set_suspended(c.cx, c.actor, c.id("id"), true)?))
     });

@@ -66,6 +66,7 @@ pub fn create(cx: Cx, actor: &Actor, domain_id: i64, input: &Input) -> Res<(Doma
     if db::count(cx.db, "SELECT COUNT(*) FROM mailboxes WHERE domain_id = ?", [domain.id])? >= MAX_MAILBOXES {
         return invalid(format!("A domain can have at most {MAX_MAILBOXES} mailboxes."));
     }
+    super::plan::check_mailboxes(cx, domain.user_id)?;
     if db::exists(cx.db, "SELECT 1 FROM mailboxes WHERE domain_id = ? AND local_part = ?", params![domain.id, local])? {
         return http(409, "That mailbox already exists.");
     }
