@@ -183,11 +183,16 @@ echo '{"domain":"example.com","path":"site.zip"}' > $G/extract/1-000001-extract-
 echo '{"domain":"example.com","path":"up/site.tar.gz"}' > $G/extract/1-000002-extract-example.com.json
 echo '{"domain":"example.com","path":"evil.zip"}' > $G/extract/1-000003-extract-example.com.json
 echo '{"domain":"example.com","path":"../../other.com/httpdocs/site.zip"}' > $G/extract/1-000004-extract-example.com.json
+# The customer links to another site's folder and brings an archive that writes through the link.
+( cd /tmp && mkdir -p through/out && echo planted > through/out/planted.txt && cd through && zip -qr ../through.zip . )
+mkdir -p $V/example.com/httpdocs/link && cp /tmp/through.zip $V/example.com/httpdocs/link/ && ln -s $V/other.com/httpdocs $V/example.com/httpdocs/link/out && chown -R -h $U: $V/example.com/httpdocs/link
+echo '{"domain":"example.com","path":"link/through.zip"}' > $G/extract/1-000005-extract-example.com.json
 agent
 check "an uploaded zip is unpacked by the site's account, existing files kept" '[ "$(cat $V/example.com/httpdocs/sub/new.txt)" = packed ] && [ "$(stat -c %U $V/example.com/httpdocs/sub/new.txt)" = $U ] && ! grep -q overwritten $V/example.com/httpdocs/from-panel'
 check "a tar.gz is unpacked into the folder it lies in"                    '[ "$(cat $V/example.com/httpdocs/up/sub/new.txt)" = packed ]'
 check "an archive does not write outside its folder, a path outside is refused" '[ ! -e $V/example.com/tmp/escaped.txt ] && [ ! -e $V/tmp/escaped.txt ] && [ -e $G/extract/1-000004-extract-example.com.json.failed ]'
-rm -f $G/extract/*.failed*
+check "an archive that writes through a link into another site gets nowhere" '[ ! -e $V/other.com/httpdocs/planted.txt ] && [ -d $V/other.com/httpdocs ] && grep -qi "denied\|cannot\|error" $G/extract/1-000005-extract-example.com.json.failed.reason'
+rm -rf $G/extract/*.failed* $V/example.com/httpdocs/link
 
 # HTTPS with a forced redirect, changed limits; a removed site disappears.
 sed "s/php8.3/php8.4/; s/client_max_body_size 32m/client_max_body_size 128m/; s/memory_limit=256M/memory_limit=512M/" /src/testdata/force-https.conf > $G/nginx/example.com.conf
