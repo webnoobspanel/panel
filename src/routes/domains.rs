@@ -432,6 +432,10 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
               <textarea name="blocked_ips" rows="2" class="mono" spellcheck="false" placeholder="203.0.113.7">{}</textarea>
             </label>
             <p class="hint">One IP address or network (like 203.0.113.0/24) per line. They get “403 Forbidden” on every page of this site.</p>
+            <label>Preferred name
+              <select name="preferred_name">{}</select>
+            </label>
+            <p class="hint">Visitors who use the other of the two names are sent to the preferred one (301). More names of the site are not affected.</p>
             <label>Send visitors to another address
               <input name="redirect_to" value="{}" maxlength="500" class="mono" placeholder="https://example.org" autocapitalize="none" spellcheck="false">
             </label>
@@ -476,6 +480,14 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
         on(domain.error_pages, " checked"),
         on(domain.offline, " checked"),
         domain.blocked_ips.replace(' ', "\n"),
+        html!(
+            r#"<option value="both"{}>Both answer</option><option value="bare"{} translate="no">{}</option><option value="www"{} translate="no">www.{}</option>"#,
+            on(domain.preferred_name == "both", " selected"),
+            on(domain.preferred_name == "bare", " selected"),
+            domain.name,
+            on(domain.preferred_name == "www", " selected"),
+            domain.name
+        ),
         domain.redirect_to,
         on_server,
         docroot(&rq.cx.app.cfg, &domain.name)?.display().to_string(),
@@ -551,7 +563,7 @@ pub fn register(r: &mut Routes) {
         let mut input = Input::new();
         input.insert("php_version".into(), json!(rq.f("php_version")));
         // Left out of the form means unchanged.
-        for key in ["upload_mb", "php_memory_mb", "php_seconds"] {
+        for key in ["upload_mb", "php_memory_mb", "php_seconds", "preferred_name"] {
             if !rq.f(key).is_empty() {
                 input.insert(key.into(), json!(rq.f(key)));
             }

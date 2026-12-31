@@ -1387,6 +1387,16 @@ fn a_site_can_turn_away_visitors_by_address() {
     // Saving the form with the field emptied lifts the block.
     alice.post(&settings, &[("php_version", "8.3"), ("blocked_ips", "")]);
     assert!(!conf().contains("deny 2"));
+
+    // The preferred name: one of three words, and the other of the site's two names is sent to it.
+    assert!(!conf().contains("if ("));
+    alice.post(&settings, &[("php_version", "8.3"), ("preferred_name", "evil.example")]);
+    assert!(!conf().contains("if ("));
+    alice.post(&settings, &[("php_version", "8.3"), ("preferred_name", "bare")]);
+    assert!(conf().contains("    if ($host = www.alice-shop.com) { return 301 $scheme://alice-shop.com$request_uri; }\n"), "{}", conf());
+    assert!(alice.get(&format!("/domains/{id}")).text.contains(r#"<option value="bare" selected"#));
+    alice.post(&settings, &[("php_version", "8.3"), ("preferred_name", "both")]);
+    assert!(!conf().contains("if ("));
 }
 
 #[test]

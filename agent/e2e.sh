@@ -259,6 +259,10 @@ if [ -f /panel ]; then
   check "panel: a blocked address gets 403 from the site"                    '[ "$(curl -sk -o /dev/null -w "%{http_code}" --resolve $D:443:127.0.0.1 https://$D/)" = 403 ]'
   api PATCH /domains/$ID '{"blocked_ips":[]}' >/dev/null; agent
   check "panel: lifting the block lets the address in again"                 '[ "$(curl -sk -o /dev/null -w "%{http_code}" --resolve $D:443:127.0.0.1 https://$D/)" = 200 ]'
+  api PATCH /domains/$ID '{"preferred_name":"www"}' >/dev/null; agent
+  check "panel: the bare name is sent to the preferred www name"             'curl -skI --resolve $D:443:127.0.0.1 https://$D/a?b=1 | grep -qi "^location: https://www.$D/a?b=1" && [ "$(curl -sk -o /dev/null -w "%{http_code}" --resolve www.$D:443:127.0.0.1 https://www.$D/)" = 200 ]'
+  api PATCH /domains/$ID '{"preferred_name":"both"}' >/dev/null; agent
+  check "panel: without a preferred name both answer again"                  '[ "$(curl -sk -o /dev/null -w "%{http_code}" --resolve $D:443:127.0.0.1 https://$D/)" = 200 ]'
   api PATCH /domains/$ID '{"offline":true}' >/dev/null; agent
   check "panel: a site its owner took offline answers 503, over HTTPS too"   '[ "$(curl -s -o /dev/null -w "%{http_code}" -H "Host: $D" http://127.0.0.1/)" = 503 ] && [ "$(curl -sk -o /dev/null -w "%{http_code}" --resolve $D:443:127.0.0.1 https://$D/)" = 503 ] && [ "$(curl -s -o /dev/null -w "%{http_code}" -H "Host: $D" http://127.0.0.1/.well-known/acme-challenge/none)" = 404 ]'
   api PATCH /domains/$ID '{"offline":false}' >/dev/null; agent

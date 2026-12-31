@@ -145,6 +145,11 @@ func TestValidateVhost(t *testing.T) {
 		}
 	}
 	plain := string(golden(t, "plain.conf"))
+	for _, line := range []string{"if ($host = www.example.com) { return 301 $scheme://example.com$request_uri; }", "if ($host = example.com) { return 301 $scheme://www.example.com$request_uri; }"} {
+		if _, _, err := validateVhost("example.com", root, []byte(strings.Replace(plain, "index index.php index.html;", "index index.php index.html;\n    "+line, 1))); err != nil {
+			t.Errorf("preferred name refused: %v", err)
+		}
+	}
 	for _, evil := range []string{
 		strings.Replace(plain, "index index.php index.html;", "include /etc/shadow;", 1),
 		strings.Replace(plain, root, "/", 1),
@@ -157,6 +162,7 @@ func TestValidateVhost(t *testing.T) {
 		strings.Replace(string(golden(t, "redirect.conf")), "https://example.org/shop$request_uri", "https://example.org/shop$request_uri; } location /x { alias /etc/", 1),
 		strings.Replace(string(golden(t, "redirect.conf")), "https://example.org/shop$request_uri", "https://example.org/$document_root$request_uri", 1),
 		strings.Replace(string(golden(t, "redirect.conf")), "https://example.org/shop$request_uri", "https://-/shop$request_uri", 1),
+		strings.Replace(plain, "index index.php index.html;", "if ($host = example.com) { return 301 $scheme://www.evil.example$request_uri; }", 1),
 		plain + "server { listen 80; server_name x.example; location / { proxy_pass http://127.0.0.1:1; } }\n",
 	} {
 		if _, _, err := validateVhost("example.com", root, []byte(evil)); err == nil {
