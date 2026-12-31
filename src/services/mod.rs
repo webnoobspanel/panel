@@ -19,6 +19,13 @@ pub fn agent_health(cfg: &crate::config::Config) -> Option<(i64, Vec<(String, St
     services.sort();
     Some((report["at"].as_i64()?.checked_mul(1000)?, services))
 }
+/// Package updates waiting on the server and whether it needs a restart, as the agent last looked (hourly).
+pub fn server_updates(cfg: &crate::config::Config) -> Option<(u64, bool)> {
+    let raw = std::fs::read_to_string(cfg.status_dir.join("usage.json")).ok()?;
+    let report: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    Some((report["updates"].as_u64()?, report["reboot_required"].as_bool().unwrap_or(false)))
+}
+
 /// Restart a service, for admins. Only one the agent reported: that is the list it accepts.
 pub fn restart_service(cx: Cx, actor: &Actor, service: &str) -> Res<String> {
     if !actor.user.is_admin {

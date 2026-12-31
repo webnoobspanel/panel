@@ -44,12 +44,14 @@ pub fn register(r: &mut Routes) {
                     html!(
                         r#"<tr>
               <td class="mono strong">{}</td>
+              <td class="mono">{}</td>
               <td class="mono">{} MB</td>
               <td class="mono">{}</td>
               <td class="right">{}
               </td>
             </tr>"#,
                         address,
+                        mailboxes::used_bytes(rq.cx, &address).map(crate::sys::format_bytes).unwrap_or_else(|| "—".into()),
                         b.quota_mb,
                         format_date(b.created_at),
                         actions
@@ -58,7 +60,7 @@ pub fn register(r: &mut Routes) {
                 .collect();
             html!(
                 r#"<div class="table-wrap"><table>
-          <thead><tr><th>Address</th><th>Quota</th><th>Created</th><th><span class="sr-only">Actions</span></th></tr></thead>
+          <thead><tr><th>Address</th><th>Used</th><th>Quota</th><th>Created</th><th><span class="sr-only">Actions</span></th></tr></thead>
           <tbody>
             {}
           </tbody>

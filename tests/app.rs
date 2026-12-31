@@ -769,6 +769,13 @@ fn admins_see_whether_the_agent_is_alive_and_which_services_run() {
     report(now - 600);
     assert!(root.get("/").text.contains("The agent stopped reporting."));
 
+    // Waiting package updates and a pending restart are the admin's to know.
+    assert!(!root.get("/").text.contains("system updates"));
+    fs::write(site.dir.join("status/usage.json"), r#"{"at":1,"kb":{},"mail_kb":{"hello@alice-shop.com":3072},"updates":7,"reboot_required":true}"#).unwrap();
+    let page = root.get("/").text;
+    assert!(page.contains("7 system updates are waiting.") && page.contains("The server needs a restart"), "{page}");
+    assert!(!site.login("alice").get("/").text.contains("system updates"));
+
     // An admin can restart a service the agent reported, and nothing else.
     root.post("/services/restart", &[("service", "postfix")]);
     root.post("/services/restart", &[("service", "sshd; reboot")]);

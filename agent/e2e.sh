@@ -121,6 +121,8 @@ mail_to() { printf 'From: info@example.com\nTo: %s\nSubject: %s\n\nhello\n' "$1"
 mail_to info@example.com to-the-mailbox; mail_to sales@example.com to-a-forward; mail_to nobody@example.com to-the-catch-all
 for i in 1 2 3 4 5 6 7 8 9 10; do grep -qs to-the-mailbox /var/vmail/example.com/info/Maildir/new/* && grep -q "orig_to=<nobody@example.com>" /var/log/postfix.log && break; sleep 1; done
 check "mail to the mailbox is delivered into its Maildir"                 'grep -l "Subject: to-the-mailbox" /var/vmail/example.com/info/Maildir/new/*'
+agent
+check "the hourly report holds the mailbox's size and the waiting updates"   'jq -e ".mail_kb[\"info@example.com\"] > 0 and .updates >= 0 and .reboot_required == false" /var/lib/webnoobs-agent/status/usage.json'
 check "outgoing mail carries the domain's DKIM signature"                 'grep -A3 "^DKIM-Signature:" /var/vmail/example.com/info/Maildir/new/* | tr -d "\n\t " | grep -q "d=example.com;s=wn;"'
 check "a forward sends the mail on"                                       'grep -q "to=<boss@example.org>, orig_to=<sales@example.com>" /var/log/postfix.log'
 check "the catch-all takes an unknown address, not the mailbox's mail"    'grep -q "to=<all@example.org>, orig_to=<nobody@example.com>" /var/log/postfix.log && ! grep -q "to=<all@example.org>, orig_to=<info@example.com>" /var/log/postfix.log'
@@ -235,6 +237,7 @@ if [ -f /panel ]; then
   check "panel: without the redirect the site serves its files again"       '[ "$(curl -sk --resolve $D:443:127.0.0.1 https://$D/)" = "from-panel $W" ]'
   check "panel: the statistics count today's visits"                        '[ "$(api GET /domains/$ID/stats | jq -r ".data[0].day")" = "$DAY" ] && [ "$(api GET /domains/$ID/stats | jq -r ".data[0].hits")" -ge 1 ]'
   check "panel: the site's access log arrives"                              'api GET /domains/$ID/logs | jq -r .data.access | grep -q "GET / "'
+  check "panel: the server data tells the admin about waiting updates"        'api GET /server | jq -e ".data.updates.waiting >= 0"'
   check "panel: the dashboard data shows the agent and nginx as running"    '[ "$(api GET /server | jq -r .data.agent.services.nginx)" = active ]'
   BID=$(api POST /domains '{"name":"blog.example.net","php_version":"8.4"}' | jq -r .data.id); agent
   WPJ=$(api POST /domains/$BID/wordpress '{"title":"Panel Blog","admin_user":"editor","admin_email":"editor@example.org"}'); agent

@@ -36,8 +36,8 @@ import (
 )
 
 type Agent struct {
-	Generated, Vhosts, KeyFile, NginxDir, PHPDir, LEDir, Archive, Plugins, MailDir, ACMEEmail, WebUser, PanelUser, CronDir, BackupDir, StatusDir, DKIMUser, DovecotGroup, NginxLogs, ProtectDir, ProtectConf, WordPressURL string
-	BackupKeep                                                                                                                                                                                                             int
+	Generated, Vhosts, KeyFile, NginxDir, PHPDir, LEDir, Archive, Plugins, MailDir, ACMEEmail, WebUser, PanelUser, CronDir, BackupDir, StatusDir, DKIMUser, DovecotGroup, VmailDir, NginxLogs, ProtectDir, ProtectConf, WordPressURL string
+	BackupKeep                                                                                                                                                                                                                       int
 
 	healthAt time.Time
 	usageAt  time.Time
@@ -68,6 +68,7 @@ func main() {
 	flag.StringVar(&a.Archive, "archive", "/var/lib/webnoobs-agent/archive", "where removed sites are archived")
 	flag.StringVar(&a.StatusDir, "status", "/var/lib/webnoobs-agent/status", "where the agent reports per site whether its config is live (PANEL_STATUS_DIR)")
 	flag.StringVar(&a.Plugins, "plugins", "/etc/webnoobs/plugins", "plugin directory")
+	flag.StringVar(&a.VmailDir, "vmail-dir", "/var/vmail", "where Dovecot keeps the mailboxes, as <dir>/<domain>/<user> (only measured)")
 	flag.StringVar(&a.MailDir, "mail-dir", "/etc/webnoobs/mail", "where the Dovecot/Postfix maps are written")
 	flag.StringVar(&a.ACMEEmail, "acme-email", "", "contact address for Let's Encrypt")
 	flag.StringVar(&a.WebUser, "web-user", "www-data", "user that nginx runs as")
@@ -196,7 +197,29 @@ func (a *Agent) usage(now time.Time) {
 			kb[name] = n
 		}
 	}
-	raw, _ := json.Marshal(map[string]any{"at": now.Unix(), "kb": kb})
+	report := map[string]any{"at": now.Unix(), "kb": kb}
+	// What each mailbox holds, where the README's Dovecot setup keeps it.
+	mailKB := map[string]int64{}
+	for addr := range a.loadMailboxes() {
+		local, domain, ok := strings.Cut(addr, "@")
+		dir := filepath.Join(a.VmailDir, domain, local)
+		if !ok || !localRe.MatchString(local) || !validHostname(domain) || !exists(dir) {
+			continue
+		}
+		out, err := run("", "du", "-sk", "--", dir)
+		if n, perr := strconv.ParseInt(strings.Split(strings.TrimSpace(out)+"\t", "\t")[0], 10, 64); err == nil && perr == nil {
+			mailKB[addr] = n
+		}
+	}
+	if len(mailKB) > 0 {
+		report["mail_kb"] = mailKB
+	}
+	// Package updates that wait, by the lists apt last fetched (its own daily timer does that). -s only simulates.
+	if out, err := run("", "apt-get", "-s", "-o", "Debug::NoLocking=true", "upgrade"); err == nil {
+		report["updates"] = strings.Count("\n"+out, "\nInst ")
+		report["reboot_required"] = exists("/var/run/reboot-required")
+	}
+	raw, _ := json.Marshal(report)
 	if err := writeAtomic(filepath.Join(a.StatusDir, "usage.json"), raw, 0o644); err != nil {
 		log.Printf("status: %v", err)
 	}

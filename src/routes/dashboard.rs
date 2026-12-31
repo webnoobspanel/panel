@@ -56,6 +56,13 @@ pub fn register(r: &mut Routes) {
 
         // Admins see whether the agent is alive: without it nothing the panel writes reaches the server.
         let (mut agent_notice, mut services_card) = (None, None);
+        let updates_notice = user.is_admin.then(|| crate::services::server_updates(&cx.app.cfg)).flatten().filter(|(n, reboot)| *n > 0 || *reboot).map(|(n, reboot)| {
+            html!(
+                r#"<div class="notice"><div>{}{}</div></div>"#,
+                (n > 0).then(|| html!(r#"<strong>{} system updates are waiting.</strong> Install them on the server, for example with <span class="mono" translate="no">apt upgrade</span>. "#, n.to_string())),
+                reboot.then(|| html!("<strong>The server needs a restart</strong> to finish an update."))
+            )
+        });
         if user.is_admin {
             let health = crate::services::agent_health(&cx.app.cfg);
             match &health {
@@ -141,6 +148,7 @@ pub fn register(r: &mut Routes) {
 
       {}
       {}
+      {}
 
       <section class="stats">
         {}
@@ -172,6 +180,7 @@ pub fn register(r: &mut Routes) {
             ),
             two_factor_notice,
             agent_notice,
+            updates_notice,
             stats,
             domain_list,
             receipt(Receipt {

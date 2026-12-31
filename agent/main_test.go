@@ -74,6 +74,9 @@ func setup(t *testing.T, fail map[string]error) (*Agent, *[]string) {
 			}
 			return "active\n", nil
 		}
+		if name == "apt-get" {
+			return "Reading package lists...\nInst libssl3 [3.0] (3.1 Debian)\nInst nginx [1.26] (1.27 Debian)\nConf libssl3 (3.1 Debian)\n", nil
+		}
 		if name == "du" {
 			return "2048\t" + args[len(args)-1] + "\n", nil
 		}
@@ -813,9 +816,12 @@ func TestUsage(t *testing.T) {
 	a, calls := setup(t, nil)
 	put(t, filepath.Join(a.Generated, "nginx", "example.com.conf"), golden(t, "plain.conf"))
 	now := time.Unix(1767135600, 0)
+	a.VmailDir = t.TempDir()
+	put(t, filepath.Join(a.MailDir, "passwd"), []byte("bob@example.com:{x}:::::: userdb_quota_rule=*:storage=50M\nnew@example.com:{x}:::::: userdb_quota_rule=*:storage=50M\n"))
+	os.MkdirAll(filepath.Join(a.VmailDir, "example.com", "bob"), 0o755) // "new" has not received mail yet
 	a.usage(now)
 	raw, _ := os.ReadFile(filepath.Join(a.StatusDir, "usage.json"))
-	if string(raw) != `{"at":1767135600,"kb":{"example.com":2048}}` || !ran(calls, "du -sk -- /var/www/vhosts/example.com") {
+	if string(raw) != `{"at":1767135600,"kb":{"example.com":2048},"mail_kb":{"bob@example.com":2048},"reboot_required":false,"updates":2}` || !ran(calls, "du -sk -- /var/www/vhosts/example.com") {
 		t.Fatalf("report: %s; ran %q", raw, *calls)
 	}
 	n := len(*calls)

@@ -23,6 +23,13 @@ fn map(r: &Row) -> rusqlite::Result<Mailbox> {
     Ok(Mailbox { id: r.get("id")?, local_part: r.get("local_part")?, quota_mb: r.get("quota_mb")?, created_at: r.get("created_at")? })
 }
 
+/// How much mail the mailbox holds, as the agent last measured it (hourly). None until it has, or before the first mail.
+pub fn used_bytes(cx: Cx, address: &str) -> Option<u64> {
+    let raw = std::fs::read_to_string(cx.app.cfg.status_dir.join("usage.json")).ok()?;
+    let report: Value = serde_json::from_str(&raw).ok()?;
+    report["mail_kb"][address].as_u64()?.checked_mul(1024)
+}
+
 pub fn serialize(b: &Mailbox, domain: &Domain) -> Value {
     json!({
         "id": b.id,
