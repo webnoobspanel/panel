@@ -43,7 +43,6 @@ type Agent struct {
 
 	healthAt     time.Time
 	usageAt      time.Time
-	sshdChecked  bool
 	catchAllDone bool
 
 	logsAt   time.Time
@@ -118,17 +117,6 @@ func sshdOpen(settings string) bool {
 	return false
 }
 
-// sshdCheck warns once when the sshd wiring from the README is missing or older than its second block.
-func (a *Agent) sshdCheck() {
-	if a.sshdChecked {
-		return
-	}
-	a.sshdChecked = true
-	if out, err := run("", "sshd", "-T", "-C", "user=wn-000000000000,host=localhost,addr=127.0.0.1"); err == nil && sshdOpen(out) {
-		log.Print("WARNING: sshd accepts SSH keys from a site's own folder, so a customer can sign in with a key of their own and forward ports. Add the block 'Match User wn-*' from the agent's README to sshd's configuration.")
-	}
-}
-
 func (a *Agent) Pass() {
 	// The panel's folders are read, renamed in and deleted from as root: none of them may be a link to elsewhere.
 	entries, _ := os.ReadDir(a.Generated)
@@ -142,7 +130,6 @@ func (a *Agent) Pass() {
 	if a.bad == nil || time.Since(a.badSince) > time.Hour {
 		a.bad, a.badSince = map[string]string{}, time.Now()
 	}
-	a.sshdCheck()
 	a.syncNginx()
 	a.syncCron()
 	a.jobs("databases", a.databaseJob)
@@ -272,6 +259,11 @@ func (a *Agent) usage(now time.Time) {
 	if out, err := run("", "apt-get", "-s", "-o", "Debug::NoLocking=true", "upgrade"); err == nil {
 		report["updates"] = strings.Count("\n"+out, "\nInst ")
 		report["reboot_required"] = exists("/var/run/reboot-required")
+	}
+	// The sshd wiring from the README, missing or older than its second block: said hourly until it is fixed.
+	if out, err := run("", "sshd", "-T", "-C", "user=wn-000000000000,host=localhost,addr=127.0.0.1"); err == nil && sshdOpen(out) {
+		log.Print("WARNING: sshd accepts SSH keys from a site's own folder, so a customer can sign in with a key of their own and forward ports. Add the block 'Match User wn-*' from the agent's README to sshd's configuration.")
+		report["ssh_keys_open"] = true
 	}
 	raw, _ := json.Marshal(report)
 	if err := writeAtomic(filepath.Join(a.StatusDir, "usage.json"), raw, 0o644); err != nil {

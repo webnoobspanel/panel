@@ -163,8 +163,9 @@ Match User wn-*
     ForceCommand /usr/sbin/nologin
 ```
 
-The second block is not optional. The agent asks sshd at start how it would treat a site account
-(`sshd -T`) and logs a warning while keys from the account's own folder would be accepted.
+The second block is not optional. Once an hour the agent asks sshd how it would treat a site account
+(`sshd -T`); while keys from the account's own folder would be accepted it logs a warning and tells
+the panel, which shows it to admins on the dashboard.
 
 There is no chroot: a site's folder belongs to its own account, and sshd only
 chroots into folders owned by root. A customer can therefore read what any

@@ -830,6 +830,10 @@ fn admins_see_whether_the_agent_is_alive_and_which_services_run() {
     let page = root.get("/").text;
     assert!(page.contains("7 system updates are waiting.") && page.contains("The server needs a restart"), "{page}");
     assert!(!site.login("alice").get("/").text.contains("system updates"));
+    // So is an SSH server that takes keys from a site's own folder.
+    assert!(!page.contains("Match User wn-*"));
+    fs::write(site.dir.join("status/usage.json"), r#"{"at":1,"kb":{},"ssh_keys_open":true}"#).unwrap();
+    assert!(root.get("/").text.contains("Match User wn-*") && !site.login("alice").get("/").text.contains("Match User wn-*"));
 
     // A change the agent gave up on shows up with its reason, for the admin only, until cleared.
     fs::create_dir_all(site.dir.join("generated/mail")).unwrap();

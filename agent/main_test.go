@@ -78,6 +78,9 @@ func setup(t *testing.T, fail map[string]error) (*Agent, *[]string) {
 		if name == "apt-get" {
 			return "Reading package lists...\nInst libssl3 [3.0] (3.1 Debian)\nInst nginx [1.26] (1.27 Debian)\nConf libssl3 (3.1 Debian)\n", nil
 		}
+		if name == "sshd" {
+			return sshdSettings, nil
+		}
 		if name == "du" {
 			return "2048\t" + args[len(args)-1] + "\n", nil
 		}
@@ -401,6 +404,9 @@ func TestPlugins(t *testing.T) {
 		t.Fatal("job without a plugin must stay queued")
 	}
 }
+
+// What the stand-in for sshd -T prints.
+var sshdSettings string
 
 func TestSshdOpen(t *testing.T) {
 	for settings, open := range map[string]bool{
@@ -876,6 +882,13 @@ func TestUsage(t *testing.T) {
 	if string(raw) != `{"at":1767135600,"db_kb":{"alice_shop":512},"kb":{"example.com":2048},"mail_kb":{"bob@example.com":2048},"reboot_required":false,"updates":2}` || !ran(calls, "du -sk -- /var/www/vhosts/example.com") {
 		t.Fatalf("report: %s; ran %q", raw, *calls)
 	}
+	sshdSettings = "authorizedkeysfile .ssh/authorized_keys\n"
+	defer func() { sshdSettings = "" }()
+	a.usage(now.Add(2 * time.Hour))
+	if raw, _ := os.ReadFile(filepath.Join(a.StatusDir, "usage.json")); !strings.Contains(string(raw), `"ssh_keys_open":true`) {
+		t.Errorf("an open sshd is not reported: %s", raw)
+	}
+	now = now.Add(2 * time.Hour)
 	n := len(*calls)
 	a.usage(now.Add(30 * time.Minute))
 	if len(*calls) != n {

@@ -63,6 +63,11 @@ pub fn register(r: &mut Routes) {
                 reboot.then(|| html!("<strong>The server needs a restart</strong> to finish an update."))
             )
         });
+        let ssh_notice = (user.is_admin && crate::services::ssh_keys_open(&cx.app.cfg)).then(|| {
+            html!(
+                r#"<div class="notice"><div><strong>SSH on this server accepts keys from a site’s own folder.</strong> A customer can sign in with a key of their own and forward ports. Add the block <span class="mono" translate="no">Match User wn-*</span> from the agent’s README to the SSH server’s configuration.</div></div>"#
+            )
+        });
         let failed = if user.is_admin { crate::services::failed_jobs(&cx.app.cfg) } else { vec![] };
         let failed_notice = (!failed.is_empty()).then(|| {
             let lines: Vec<Html> = failed
@@ -165,6 +170,7 @@ pub fn register(r: &mut Routes) {
       {}
       {}
       {}
+      {}
 
       <section class="stats">
         {}
@@ -197,6 +203,7 @@ pub fn register(r: &mut Routes) {
             two_factor_notice,
             agent_notice,
             updates_notice,
+            ssh_notice,
             failed_notice,
             stats,
             domain_list,

@@ -101,6 +101,7 @@ pub fn routes() -> Router<ApiRoute> {
             "agent": crate::services::agent_health(&c.cx.app.cfg).map(|(at, services)| json!({ "seen_at": sys::iso(at), "services": services.into_iter().collect::<std::collections::BTreeMap<_, _>>() })),
             "failed_jobs": crate::services::failed_jobs(&c.cx.app.cfg).iter().map(|j| json!({ "kind": j.kind, "job": j.label, "at": (j.at > 0).then(|| crate::sys::iso(j.at)), "reason": j.reason })).collect::<Vec<_>>(),
             "updates": crate::services::server_updates(&c.cx.app.cfg).map(|(n, reboot)| json!({ "waiting": n, "reboot_required": reboot })),
+            "ssh_keys_open": crate::services::ssh_keys_open(&c.cx.app.cfg),
             "schema_version": db::schema_version(),
             "php_versions": PHP_VERSIONS,
         }))
