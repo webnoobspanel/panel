@@ -229,6 +229,20 @@ fn file_manager_traversal_is_refused_normal_edits_work() {
     alice.post(&format!("/domains/{id}/files/new"), &[("dir", "assets"), ("name", "site.css")]);
     let listing = alice.get(&format!("/domains/{id}/files?path=assets"));
     assert!(listing.text.contains("site.css"));
+    // Rename: inside the folder only, never over something that exists.
+    let docroot = site.dir.join("vhosts/alice-shop.com/httpdocs");
+    assert!(listing.text.contains(r#"<option value="assets/site.css">"#));
+    alice.post(&format!("/domains/{id}/files/rename"), &[("path", "assets/site.css"), ("name", "main.css")]);
+    assert!(docroot.join("assets/main.css").exists() && !docroot.join("assets/site.css").exists());
+    alice.post(&format!("/domains/{id}/files/rename"), &[("path", "assets"), ("name", "static")]);
+    assert!(docroot.join("static/main.css").exists());
+    for bad in ["../../escaped", "a/b", "hello.php", ""] {
+        alice.post(&format!("/domains/{id}/files/rename"), &[("path", "static"), ("name", bad)]);
+        assert!(docroot.join("static/main.css").exists(), "renamed to {bad:?}");
+    }
+    assert!(fs::read_to_string(docroot.join("hello.php")).unwrap().starts_with("<?php"), "an existing file was replaced");
+    alice.post(&format!("/domains/{id}/files/rename"), &[("path", ""), ("name", "gone")]);
+    alice.post(&format!("/domains/{id}/files/rename"), &[("path", "static"), ("name", "assets")]);
     alice.post(&format!("/domains/{id}/files/delete"), &[("path", "assets")]);
     assert!(!site.dir.join("vhosts/alice-shop.com/httpdocs/assets").exists());
     alice.post(&format!("/domains/{id}/files/delete"), &[("path", "")]);

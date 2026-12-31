@@ -327,6 +327,10 @@ pub fn routes() -> Router<ApiRoute> {
         let (_, path) = files::make_dir(c.cx, c.actor, c.id("id"), dir, name)?;
         created(json!({ "path": path }))
     });
+    def!("POST", "/domains/:id/files/rename", "Give a file or folder another name in its folder. Body: path, name (the new name, no folders).", false, |c| {
+        let (_, path) = files::rename(c.cx, c.actor, c.id("id"), &c.text("path"), &c.text("name"))?;
+        ok(json!({ "path": path }))
+    });
     def!("DELETE", "/domains/:id/files", "Delete a file or folder (recursive). ?path=", false, |c| {
         let (_, path) = files::remove(c.cx, c.actor, c.id("id"), &c.query("path"))?;
         ok(json!({ "path": path }))

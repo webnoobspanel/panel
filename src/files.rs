@@ -179,6 +179,20 @@ pub fn make_dir(root: &Path, rel: &str) -> Res<()> {
     })
 }
 
+/// Gives a file or folder another name in the folder it is in.
+pub fn rename(root: &Path, rel: &str, name: &str) -> Res<()> {
+    let parts = segments(rel)?;
+    let Some((old, parent)) = parts.split_last() else { return http(400, "The web root itself cannot be renamed.") };
+    // As in remove: the folder is resolved strictly, the entry itself may be a link and is never followed.
+    let dir = resolve_inside(root, &parent.join("/"))?;
+    fs::symlink_metadata(dir.join(old)).map_err(not_found("File not found."))?;
+    // shortcut: check then rename, so a file created in between is replaced; it is the same customer's own folder.
+    if fs::symlink_metadata(dir.join(name)).is_ok() {
+        return http(409, "Something with that name already exists.");
+    }
+    Ok(fs::rename(dir.join(old), dir.join(name))?)
+}
+
 pub fn remove(root: &Path, rel: &str) -> Res<()> {
     let parts = segments(rel)?;
     let Some((name, parent)) = parts.split_last() else { return http(400, "The web root itself cannot be deleted.") };

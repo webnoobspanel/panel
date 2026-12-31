@@ -71,6 +71,7 @@ pub fn register(r: &mut Routes) {
                 )
             })
             .collect();
+        let options: Vec<Html> = entries.iter().map(|e| html!(r#"<option value="{}">{}</option>"#, join(&dir, &e.name), e.name)).collect();
         let empty = on(entries.is_empty() && dir.is_empty(), r#"<tr><td colspan="4" class="empty">This folder is empty.</td></tr>"#);
 
         let forms = (!locked).then(|| {
@@ -98,7 +99,8 @@ pub fn register(r: &mut Routes) {
           <label>Folder name <input name="name" required maxlength="128" class="mono" placeholder="assets" spellcheck="false"></label>
           <div class="actions"><button class="button secondary" type="submit">Create folder</button></div>
         </form>
-      </div>"#,
+      </div>
+      {}"#,
                 base,
                 csrf_field(rq),
                 dir,
@@ -107,7 +109,21 @@ pub fn register(r: &mut Routes) {
                 dir,
                 base,
                 csrf_field(rq),
-                dir
+                dir,
+                (!entries.is_empty()).then(|| html!(
+                    r#"<form method="post" action="{}/rename" class="card form">
+        {}
+        <h2>Rename</h2>
+        <div class="grid">
+          <label>File or folder <select name="path" class="mono">{}</select></label>
+          <label>New name <input name="name" required maxlength="128" class="mono" spellcheck="false"></label>
+        </div>
+        <div class="actions"><button class="button secondary" type="submit">Rename</button></div>
+      </form>"#,
+                    base,
+                    csrf_field(rq),
+                    options
+                ))
             )
         });
 
@@ -200,6 +216,12 @@ pub fn register(r: &mut Routes) {
     post(r, "/domains/:id/files/mkdir", |rq| {
         let (domain, rel) = files::make_dir(rq.cx, &rq.actor(), rq.id("id"), &rq.f("dir"), &rq.f("name"))?;
         rq.set_flash("ok", &format!("Created {rel}/."))?;
+        Ok(Resp::redirect(&list_url(domain.id, parent_of(&rel))))
+    });
+
+    post(r, "/domains/:id/files/rename", |rq| {
+        let (domain, rel) = files::rename(rq.cx, &rq.actor(), rq.id("id"), &rq.f("path"), &rq.f("name"))?;
+        rq.set_flash("ok", &format!("Renamed to {rel}."))?;
         Ok(Resp::redirect(&list_url(domain.id, parent_of(&rel))))
     });
 

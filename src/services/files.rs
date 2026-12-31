@@ -94,6 +94,16 @@ pub fn make_dir(cx: Cx, actor: &Actor, domain_id: i64, dir: &str, name: &str) ->
     Ok((domain, rel))
 }
 
+pub fn rename(cx: Cx, actor: &Actor, domain_id: i64, path: &str, name: &str) -> Res<(Domain, String)> {
+    let domain = writable_domain_for(cx, &actor.user, domain_id)?;
+    let rel = clean(path)?;
+    let name = v::file_name(name)?;
+    files::rename(&docroot(&cx.app.cfg, &domain.name)?, &rel, &name)?;
+    let new = join(rel.rsplit_once('/').map_or("", |(dir, _)| dir), &name);
+    audit(cx, actor, "file.rename", Some(&format!("{}/{rel} → {name}", domain.name)))?;
+    Ok((domain, new))
+}
+
 pub fn remove(cx: Cx, actor: &Actor, domain_id: i64, path: &str) -> Res<(Domain, String)> {
     let domain = writable_domain_for(cx, &actor.user, domain_id)?;
     let rel = clean(path)?;
