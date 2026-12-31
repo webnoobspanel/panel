@@ -378,7 +378,7 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
     let name = &domain.name;
     let failed: Vec<String> = crate::services::failed_jobs(&rq.cx.app.cfg)
         .into_iter()
-        .filter(|j| j.label == *name || j.label == format!("copy-{name}") || j.label.ends_with(&format!("@{name}")))
+        .filter(|j| j.is_for(name))
         .map(|j| j.kind)
         .collect();
     let failed_notice = (!failed.is_empty()).then(|| {

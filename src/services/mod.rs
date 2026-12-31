@@ -57,6 +57,14 @@ pub fn failed_jobs(cfg: &crate::config::Config) -> Vec<FailedJob> {
     jobs
 }
 
+impl FailedJob {
+    /// Whether the job was for this site: the site itself, one of its mailboxes, or an action on it.
+    /// The action words are the ones provision.rs puts in front of a domain name.
+    pub fn is_for(&self, domain: &str) -> bool {
+        self.label == domain || self.label.ends_with(&format!("@{domain}")) || ["set", "disable", "delete", "copy", "wordpress"].iter().any(|action| self.label == format!("{action}-{domain}"))
+    }
+}
+
 /// Clears the list of failed jobs, for admins: the files are deleted, nothing is retried.
 pub fn clear_failed_jobs(cx: Cx, actor: &Actor) -> Res<usize> {
     if !actor.user.is_admin {

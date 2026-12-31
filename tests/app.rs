@@ -784,6 +784,11 @@ fn admins_see_whether_the_agent_is_alive_and_which_services_run() {
     let shop: i64 = site.login("alice").post("/domains", &[("name", "alice-shop.com"), ("php_version", "8.3")]).location().rsplit('/').next().unwrap().parse().unwrap();
     let page = site.login("alice").get(&format!("/domains/{shop}")).text;
     assert!(page.contains("could not apply 1 changes to this site") && page.contains(">mail<") && !page.contains("such user"), "{page}");
+    // Jobs named after an action on the site count as well (certificate, SFTP, WordPress ...).
+    fs::create_dir_all(site.dir.join("generated/certs")).unwrap();
+    fs::write(site.dir.join("generated/certs/1798700000001-000008-set-alice-shop.com.json.failed"), "{}").unwrap();
+    assert!(site.login("alice").get(&format!("/domains/{shop}")).text.contains("could not apply 2 changes to this site"));
+    fs::remove_file(site.dir.join("generated/certs/1798700000001-000008-set-alice-shop.com.json.failed")).unwrap();
     fs::rename(site.dir.join("generated/mail/1798700000000-000007-autoreply-hello@alice-shop.com.json.failed"), site.dir.join("generated/mail/1798700000000-000007-autoreply-hello@my-alice-shop.com.json.failed")).unwrap();
     assert!(!site.login("alice").get(&format!("/domains/{shop}")).text.contains("could not apply"));
     fs::rename(site.dir.join("generated/mail/1798700000000-000007-autoreply-hello@my-alice-shop.com.json.failed"), site.dir.join("generated/mail/1798700000000-000007-autoreply-hello@alice-shop.com.json.failed")).unwrap();
