@@ -264,6 +264,21 @@ fn static_files_are_served_from_an_allow_list_only() {
 }
 
 #[test]
+fn own_email_address_needs_the_current_password() {
+    let site = site();
+    site.user("alice", "customer");
+    let mut alice = site.login("alice");
+    alice.get("/account");
+    alice.post("/account/email", &[("email", "new@example.org"), ("password", "wrong password!!")]);
+    assert!(alice.get("/account").text.contains("alice@example.com"));
+    alice.post("/account/email", &[("email", "not an address"), ("password", &password_of("alice"))]);
+    assert!(alice.get("/account").text.contains("alice@example.com"));
+    alice.post("/account/email", &[("email", "new@example.org"), ("password", &password_of("alice"))]);
+    let page = alice.get("/account").text;
+    assert!(page.contains("new@example.org") && !page.contains("alice@example.com"));
+}
+
+#[test]
 fn account_lockout_after_repeated_failures() {
     let site = site();
     site.user("mallory", "customer");

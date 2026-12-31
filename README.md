@@ -36,7 +36,7 @@ cargo test                                                         # unit, end-t
 | Files | Browse, upload and download (up to 32 MB), create, edit text files and folders, rename, delete. Confined to the domain's `httpdocs` |
 | Users | Create admins/customers with one-time passwords, reset, unlock, suspend (signs out + takes sites offline), delete |
 | Plans | Per customer: how many domains, mailboxes and databases, and how much web space for all sites together. The dashboard shows the customer what is used |
-| Account | Change password, TOTP 2FA with recovery codes, see and revoke active sessions, API tokens |
+| Account | Change password and e-mail address, TOTP 2FA with recovery codes, see and revoke active sessions, API tokens |
 | API | Every action above over JSON, with idempotent creates for billing retries |
 | Server | For admins: state of the services with a restart button, waiting system updates and a pending server restart, and changes the server could not apply, with the reason |
 | Activity | Audit log of every sign-in attempt and change, with IP |
