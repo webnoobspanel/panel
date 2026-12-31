@@ -26,7 +26,7 @@ from the repository root.
 | `nginx/<domain>.conf` | Checked line by line against the exact set of lines the panel may emit for that domain. Creates a Unix account for the site (`wn-<hash>`), hands it the site's folder (the panel and nginx get in through ACLs) and runs the site's own PHP-FPM pool as that account, so one customer's code cannot read another's files. Optional per site: `fastcgi_read_timeout` of 60, 120 or 300 s (the pool then gets the same `max_execution_time`) and `fastcgi_param PHP_VALUE "display_errors=1"`. Optional too: `error_page` lines for the site's own `404.html` and `50x.html`. A site may consist of a redirect only (`return 301 http(s)://host[:port][/path]$request_uri`); it then has no PHP pool. The `server_name` line may carry up to 20 aliases, each with its www. Then gets a Let's Encrypt certificate when HTTPS is on and there is none for exactly the vhost's names (so adding or removing an alias replaces it; a certificate you put there yourself, without certbot's `renewal/<domain>.conf`, is left alone), installs the file as `sites-enabled/webnoobs-<domain>.conf`, runs `nginx -t`, rolls back on failure, reloads |
 | file disappears | vhost and PHP pool removed |
 | `databases/*.json` | `create` / `password` / `drop` through the `mysql` client. Password is decrypted with the panel key, never written to disk |
-| `mail/*.json` | `set` / `delete`. Maintains `/etc/webnoobs/mail/passwd` (Dovecot passwd-file, SHA512-CRYPT, readable by root and the group `dovecot`) and `mailboxes` + `domains` (Postfix maps, `postmap`ped) |
+| `mail/*.json` | `set` / `delete`. Maintains `/etc/webnoobs/mail/passwd` (Dovecot passwd-file, SHA512-CRYPT, readable by root and the group `dovecot`) and `mailboxes` + `domains` (Postfix maps, `postmap`ped). `autoreply` writes the mailbox's `.dovecot.sieve` (one `vacation` rule, at most one reply a day per sender) under `-vmail-dir`; an empty text removes it. Needs `dovecot-sieve` and `sieve = yes` for LMTP, see below |
 | `cron/<domain>.json` | The site's scheduled tasks, installed as `/etc/cron.d/wn-<hash>`. Every task runs as the site's own account in its web root. Schedules are five plain cron fields; a list with anything else is not installed at all |
 | (nothing, once a day after 03:00) | Backup: one `tar.gz` per site and one `mysqldump` of all databases plus one per database in `/var/lib/webnoobs-agent/backups/`, the newest 7 kept (`-backup-keep`). Mailboxes are not included |
 | `forwards/<domain>.json` | The domain's mail forwards. Becomes the Postfix alias table `/etc/webnoobs/mail/forwards` (+ `forward-domains`); an address that is also a mailbox keeps a copy, and `"from":"*"` is the catch-all |
@@ -93,8 +93,12 @@ service lmtp {
   }
 }
 # Debian's 20-lmtp.conf cuts the domain off; mailboxes here are full addresses.
+# Sieve (package dovecot-sieve) sends the automatic replies set in the panel.
 protocol lmtp {
   auth_username_format = %{user | lower}
+  mail_plugins {
+    sieve = yes
+  }
 }
 ```
 

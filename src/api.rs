@@ -285,6 +285,10 @@ pub fn routes() -> Router<ApiRoute> {
         let (domain, mailbox) = mailboxes::update(c.cx, c.actor, c.id("id"), c.id("boxId"), &c.body)?;
         ok(mailboxes::serialize(&mailbox, &domain))
     });
+    def!("PUT", "/domains/:id/mailboxes/:boxId/autoreply", "Set the mailbox's automatic reply (out of office). Body: subject, text. An empty text turns it off.", false, |c| {
+        let (domain, mailbox) = mailboxes::set_autoreply(c.cx, c.actor, c.id("id"), c.id("boxId"), &c.body)?;
+        ok(mailboxes::serialize(&mailbox, &domain))
+    });
     def!("DELETE", "/domains/:id/mailboxes/:boxId", "Delete a mailbox.", false, |c| {
         let (domain, mailbox) = mailboxes::remove(c.cx, c.actor, c.id("id"), c.id("boxId"))?;
         ok(mailboxes::serialize(&mailbox, &domain))

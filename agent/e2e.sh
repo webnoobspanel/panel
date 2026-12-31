@@ -12,7 +12,7 @@
 # per check and exits non-zero if any failed.
 set -u
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq >/dev/null && apt-get install -y -qq nginx php8.4-fpm php8.4-cli php8.4-mysql mariadb-server postfix acl cron curl openssl gzip procps openssh-server openssh-client sshpass dovecot-core dovecot-lmtpd opendkim jq >/dev/null 2>&1 || { echo "FAIL install"; exit 1; }
+apt-get update -qq >/dev/null && apt-get install -y -qq nginx php8.4-fpm php8.4-cli php8.4-mysql mariadb-server postfix acl cron curl openssl gzip procps openssh-server openssh-client sshpass dovecot-core dovecot-lmtpd dovecot-sieve opendkim jq >/dev/null 2>&1 || { echo "FAIL install"; exit 1; }
 
 # Containers have no systemd: map the three things the agent asks of it onto the init scripts.
 cat > /usr/local/bin/systemctl <<'S'
@@ -123,6 +123,11 @@ for i in 1 2 3 4 5 6 7 8 9 10; do grep -qs to-the-mailbox /var/vmail/example.com
 check "mail to the mailbox is delivered into its Maildir"                 'grep -l "Subject: to-the-mailbox" /var/vmail/example.com/info/Maildir/new/*'
 agent
 check "the hourly report holds the mailbox's size and the waiting updates"   'jq -e ".mail_kb[\"info@example.com\"] > 0 and .updates >= 0 and .reboot_required == false" /var/lib/webnoobs-agent/status/usage.json'
+printf '%s\n' '{"action":"autoreply","address":"info@example.com","subject":"Away \"for now\"","text":"Back on Monday.\nBye"}' > $G/mail/9-000001-autoreply.json
+agent
+printf 'From: visitor@example.org\nTo: info@example.com\nSubject: are you there\n\nhello\n' | sendmail -f visitor@example.org info@example.com
+for i in 1 2 3 4 5 6 7 8 9 10; do grep -q "to=<visitor@example.org>" /var/log/postfix.log && break; sleep 1; done
+check "a mailbox with an automatic reply answers the sender"              '[ "$(stat -c %U /var/vmail/example.com/info/.dovecot.sieve)" = vmail ] && grep -q "message-id=<dovecot-sieve-" /var/log/postfix.log && grep -q "to=<visitor@example.org>" /var/log/postfix.log'
 check "outgoing mail carries the domain's DKIM signature"                 'grep -A3 "^DKIM-Signature:" /var/vmail/example.com/info/Maildir/new/* | tr -d "\n\t " | grep -q "d=example.com;s=wn;"'
 check "a forward sends the mail on"                                       'grep -q "to=<boss@example.org>, orig_to=<sales@example.com>" /var/log/postfix.log'
 check "the catch-all takes an unknown address, not the mailbox's mail"    'grep -q "to=<all@example.org>, orig_to=<nobody@example.com>" /var/log/postfix.log && ! grep -q "to=<all@example.org>, orig_to=<info@example.com>" /var/log/postfix.log'

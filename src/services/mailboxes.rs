@@ -16,11 +16,14 @@ pub struct Mailbox {
     pub id: i64,
     pub local_part: String,
     pub quota_mb: i64,
+    /// The automatic reply; an empty text means it is off.
+    pub autoreply_subject: String,
+    pub autoreply_text: String,
     pub created_at: i64,
 }
 
 fn map(r: &Row) -> rusqlite::Result<Mailbox> {
-    Ok(Mailbox { id: r.get("id")?, local_part: r.get("local_part")?, quota_mb: r.get("quota_mb")?, created_at: r.get("created_at")? })
+    Ok(Mailbox { id: r.get("id")?, local_part: r.get("local_part")?, quota_mb: r.get("quota_mb")?, autoreply_subject: r.get("autoreply_subject")?, autoreply_text: r.get("autoreply_text")?, created_at: r.get("created_at")? })
 }
 
 /// How much mail the mailbox holds, as the agent last measured it (hourly). None until it has, or before the first mail.
@@ -37,6 +40,7 @@ pub fn serialize(b: &Mailbox, domain: &Domain) -> Value {
         "address": format!("{}@{}", b.local_part, domain.name),
         "local_part": b.local_part,
         "quota_mb": b.quota_mb,
+        "autoreply": (!b.autoreply_text.is_empty()).then(|| json!({ "subject": b.autoreply_subject, "text": b.autoreply_text })),
         "created_at": iso(b.created_at),
     })
 }
@@ -110,6 +114,29 @@ pub fn update(cx: Cx, actor: &Actor, domain_id: i64, id: i64, input: &Input) -> 
     }
     let mailbox = find(cx, &domain, id)?;
     Ok((domain, mailbox))
+}
+
+/// Sets the automatic reply (out of office) of a mailbox. An empty text turns it off.
+pub fn set_autoreply(cx: Cx, actor: &Actor, domain_id: i64, id: i64, input: &Input) -> Res<(Domain, Mailbox)> {
+    let (domain, mailbox) = get(cx, actor, domain_id, id)?;
+    writable_domain_for(cx, &actor.user, domain_id)?;
+    let text = v::s(input.get("text")).replace("\r\n", "\n").trim().to_string();
+    let mut subject = v::s(input.get("subject")).trim().to_string();
+    if text.chars().count() > 2000 || text.chars().any(|c| c.is_control() && c != '\n') {
+        return invalid("The reply can have up to 2000 characters of plain text.");
+    }
+    if subject.chars().count() > 100 || subject.chars().any(char::is_control) {
+        return invalid("The subject can have up to 100 characters on one line.");
+    }
+    if text.is_empty() {
+        subject.clear();
+    } else if subject.is_empty() {
+        return invalid("Give the reply a subject.");
+    }
+    db::exec(cx.db, "UPDATE mailboxes SET autoreply_subject = ?, autoreply_text = ? WHERE id = ?", params![subject, text, mailbox.id])?;
+    crate::provision::write_autoreply_job(cx, &mailbox.local_part, &domain.name, &subject, &text)?;
+    audit(cx, actor, if text.is_empty() { "mailbox.autoreply.off" } else { "mailbox.autoreply.on" }, Some(&format!("{}@{}", mailbox.local_part, domain.name)))?;
+    get(cx, actor, domain_id, id)
 }
 
 pub fn remove(cx: Cx, actor: &Actor, domain_id: i64, id: i64) -> Res<(Domain, Mailbox)> {

@@ -23,7 +23,7 @@ cargo test                                                         # unit, end-t
 | Area | What you can do |
 |---|---|
 | Domains | Add/remove, aliases (more names for one site), PHP version (8.1–8.4), upload size, PHP memory limit, longest PHP request and error display per site, own error pages, HTTPS + force-redirect, redirect the whole site to another address, suspend (admin), per-customer domain limits. DNS is not managed here (see below) |
-| Mail | Mailboxes with quotas, password reset, forwards, DKIM key per domain with the DNS records to add |
+| Mail | Mailboxes with quotas, password reset, automatic reply (out of office), forwards, DKIM key per domain with the DNS records to add |
 | WordPress | One click installs the current WordPress into an empty site, with its database and admin account |
 | Certificates | Let's Encrypt by itself for every HTTPS site, or a certificate of your own per site (checked before it is installed; expiry shown) |
 | SFTP | Per-site SFTP login, password shown once, off by default |

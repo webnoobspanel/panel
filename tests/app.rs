@@ -1176,3 +1176,29 @@ fn a_backup_can_be_asked_for_now_but_only_one_at_a_time() {
     let jobs = site.generated("backup");
     assert!(jobs.len() == 2 && jobs.iter().any(|j| j.1.contains(r#""database":"alice_shop""#)), "{jobs:?}");
 }
+
+#[test]
+fn a_mailbox_can_answer_by_itself_while_its_owner_is_away() {
+    let site = site();
+    let id = with_alice_domain(&site);
+    let mut alice = site.login("alice");
+    alice.post(&format!("/domains/{id}/mail"), &[("local_part", "hello"), ("password", "a good mailbox pass")]);
+    let mailbox = site.count("SELECT id FROM mailboxes");
+    let url = format!("/domains/{id}/mail/{mailbox}/autoreply");
+    let before = site.generated("mail").len();
+    // Not somebody else's mailbox, and a reply needs a subject.
+    site.login("mallory").post(&url, &[("subject", "x"), ("text", "x")]);
+    alice.post(&url, &[("subject", ""), ("text", "Back on Monday.")]);
+    assert_eq!(site.generated("mail").len(), before);
+
+    alice.post(&url, &[("subject", "Away"), ("text", "Back on Monday.\r\n</textarea><script>x</script>")]);
+    let jobs = site.generated("mail");
+    let job = &jobs.last().unwrap().1;
+    assert!(job.contains(r#""action":"autoreply""#) && job.contains(r#""address":"hello@alice-shop.com""#) && job.contains(r#"Back on Monday.\n</textarea>"#), "{job}");
+    let page = alice.get(&format!("/domains/{id}/mail")).text;
+    assert!(page.contains(r#"Automatic reply <em class="pill lime">on</em>"#) && page.contains("&lt;/textarea&gt;&lt;script&gt;") && !page.contains("<script>x"), "{page}");
+
+    alice.post(&url, &[("subject", "Away"), ("text", "")]);
+    assert_eq!(site.text("SELECT autoreply_subject || autoreply_text FROM mailboxes"), "");
+    assert!(site.generated("mail").last().unwrap().1.contains(r#""text":"""#));
+}

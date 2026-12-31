@@ -34,10 +34,26 @@ pub fn register(r: &mut Routes) {
                     <button class="button small primary" type="submit">Save</button>
                   </form>
                 </details>
+                <details class="pop">
+                  <summary class="button small secondary">Automatic reply{}</summary>
+                  <form method="post" action="{}/{}/autoreply" class="form pop-body">
+                    {}
+                    <label>Subject <input name="subject" maxlength="100" value="{}"></label>
+                    <label>Reply <textarea name="text" rows="5" maxlength="2000">{}</textarea></label>
+                    <p class="hint">Each sender gets it at most once a day; mailing lists get none. Empty the reply to turn it off.</p>
+                    <button class="button small primary" type="submit">Save</button>
+                  </form>
+                </details>
                 {}"#,
                             base,
                             b.id,
                             csrf_field(rq),
+                            (!b.autoreply_text.is_empty()).then(|| html!(r#" <em class="pill lime">on</em>"#)),
+                            base,
+                            b.id,
+                            csrf_field(rq),
+                            b.autoreply_subject,
+                            b.autoreply_text,
                             post_button(rq, &format!("{base}/{}/delete", b.id), "Delete", Btn { cls: "danger", confirm: &format!("Delete {address} and all of its mail?"), ..Btn::default() })
                         )
                     });
@@ -190,6 +206,12 @@ pub fn register(r: &mut Routes) {
         input.insert("password".into(), json!(rq.f("password")));
         mailboxes::update(rq.cx, &rq.actor(), rq.id("id"), rq.id("boxId"), &input)?;
         rq.set_flash("ok", "Mailbox password changed.")?;
+        Ok(Resp::redirect(&format!("/domains/{}/mail", rq.id("id"))))
+    });
+
+    post(r, "/domains/:id/mail/:boxId/autoreply", |rq| {
+        let (_, mailbox) = mailboxes::set_autoreply(rq.cx, &rq.actor(), rq.id("id"), rq.id("boxId"), &rq.form)?;
+        rq.set_flash("ok", if mailbox.autoreply_text.is_empty() { "The automatic reply is off." } else { "The automatic reply is on." })?;
         Ok(Resp::redirect(&format!("/domains/{}/mail", rq.id("id"))))
     });
 

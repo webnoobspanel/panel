@@ -254,6 +254,12 @@ pub fn write_mail_job(cx: Cx, action: &str, local_part: &str, domain: &str, pass
     write_job(cx, "mail", &format!("{action}-{address}"), job)
 }
 
+/// Sets a mailbox's automatic reply; an empty text turns it off.
+pub fn write_autoreply_job(cx: Cx, local_part: &str, domain: &str, subject: &str, text: &str) -> Res<()> {
+    let address = format!("{}@{}", mail_local_part(local_part)?, hostname(domain)?);
+    write_job(cx, "mail", &format!("autoreply-{address}"), json!({ "action": "autoreply", "address": address, "subject": subject, "text": text, "at": iso(now()) }))
+}
+
 /// Asks the agent to put a site's files back from its nightly backup of that day (YYYY-MM-DD).
 pub fn write_restore_job(cx: Cx, domain: &str, day: &str) -> Res<()> {
     let name = hostname(domain)?;
