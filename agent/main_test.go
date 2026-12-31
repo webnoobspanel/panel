@@ -86,6 +86,9 @@ func setup(t *testing.T, fail map[string]error) (*Agent, *[]string) {
 		if name == "openssl" {
 			return "$6$salt$hash-of-" + strings.TrimSpace(stdin) + "\n", nil
 		}
+		if name == "mysql" && strings.HasPrefix(stdin, "SELECT table_schema") {
+			return "alice_shop\t512\nBad-Name\t1\nempty_one\tNULL\n", nil
+		}
 		if name == "mysql" && stdin == "SHOW DATABASES" {
 			return "information_schema\nmysql\nalice_shop\nBad-Name\n", nil
 		}
@@ -836,7 +839,7 @@ func TestUsage(t *testing.T) {
 	os.MkdirAll(filepath.Join(a.VmailDir, "example.com", "bob"), 0o755) // "new" has not received mail yet
 	a.usage(now)
 	raw, _ := os.ReadFile(filepath.Join(a.StatusDir, "usage.json"))
-	if string(raw) != `{"at":1767135600,"kb":{"example.com":2048},"mail_kb":{"bob@example.com":2048},"reboot_required":false,"updates":2}` || !ran(calls, "du -sk -- /var/www/vhosts/example.com") {
+	if string(raw) != `{"at":1767135600,"db_kb":{"alice_shop":512},"kb":{"example.com":2048},"mail_kb":{"bob@example.com":2048},"reboot_required":false,"updates":2}` || !ran(calls, "du -sk -- /var/www/vhosts/example.com") {
 		t.Fatalf("report: %s; ran %q", raw, *calls)
 	}
 	n := len(*calls)

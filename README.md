@@ -32,7 +32,7 @@ cargo test                                                         # unit, end-t
 | Logs and statistics | The latest lines of each site's access and error log; visitors, requests and data sent per day for 30 days |
 | Scheduled tasks | Cron jobs per domain, run as the site's own system user |
 | Languages | English and German; follows the browser language, switchable in the footer |
-| Databases | MySQL DB + user per database, username-prefixed. The generated password is shown once |
+| Databases | MySQL DB + user per database, username-prefixed, with the size of each. The generated password is shown once |
 | Files | Browse, upload and download (up to 32 MB), create, edit text files and folders, rename, delete. Confined to the domain's `httpdocs` |
 | Users | Create admins/customers with one-time passwords, reset, unlock, suspend (signs out + takes sites offline), delete |
 | Plans | Per customer: how many domains, mailboxes and databases, and how much web space for all sites together. The dashboard shows the customer what is used |

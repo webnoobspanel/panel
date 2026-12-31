@@ -398,6 +398,12 @@ fn database_passwords_are_shown_once_and_never_stored_in_plain_text() {
     let (name, job) = &jobs[0];
     assert!(name.ends_with("-create-root_shop.json"));
     assert!(!job.contains(&pw));
+
+    // The size is the agent's hourly figure; another database's figure is not shown for this one.
+    fs::create_dir_all(site.dir.join("status")).unwrap();
+    fs::write(site.dir.join("status/usage.json"), r#"{"at":1,"kb":{},"db_kb":{"root_shop":3072,"other_db":999}}"#).unwrap();
+    let page = root.get("/databases").text;
+    assert!(page.contains("3.0 MB") && !page.contains("999"), "{page}");
     let job: serde_json::Value = serde_json::from_str(job).unwrap();
     assert_eq!((job["action"].as_str(), job["name"].as_str(), job["user"].as_str()), (Some("create"), Some("root_shop"), Some("root_shop")));
     assert_eq!(c::decrypt_secret(&site.app.key, job["password"].as_str().unwrap()).unwrap(), pw);

@@ -226,6 +226,19 @@ func (a *Agent) usage(now time.Time) {
 	if len(mailKB) > 0 {
 		report["mail_kb"] = mailKB
 	}
+	// What each database holds, by MariaDB's own count of data and indexes (an estimate for InnoDB).
+	if out, err := run("SELECT table_schema, CEIL(SUM(data_length + index_length) / 1024) FROM information_schema.tables GROUP BY table_schema", "mysql", "-N", "-B"); err == nil {
+		dbKB := map[string]int64{}
+		for _, line := range strings.Split(out, "\n") {
+			name, size, _ := strings.Cut(strings.TrimSpace(line), "\t")
+			if n, perr := strconv.ParseInt(size, 10, 64); perr == nil && identRe.MatchString(name) {
+				dbKB[name] = n
+			}
+		}
+		if len(dbKB) > 0 {
+			report["db_kb"] = dbKB
+		}
+	}
 	// Package updates that wait, by the lists apt last fetched (its own daily timer does that). -s only simulates.
 	if out, err := run("", "apt-get", "-s", "-o", "Debug::NoLocking=true", "upgrade"); err == nil {
 		report["updates"] = strings.Count("\n"+out, "\nInst ")
