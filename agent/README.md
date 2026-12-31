@@ -150,7 +150,21 @@ Match Group webnoobs-sftp
     AllowTcpForwarding no
     X11Forwarding no
     PermitTTY no
+
+# Every site account, in the group or not. A site's folder is its account's home, and PHP can write
+# there: without this a customer plants .ssh/authorized_keys and signs in with it, SFTP on or off,
+# with port forwarding. For members of the group the block above already answered these settings.
+Match User wn-*
+    AuthorizedKeysFile none
+    PasswordAuthentication no
+    AllowTcpForwarding no
+    X11Forwarding no
+    PermitTTY no
+    ForceCommand /usr/sbin/nologin
 ```
+
+The second block is not optional. The agent asks sshd at start how it would treat a site account
+(`sshd -T`) and logs a warning while keys from the account's own folder would be accepted.
 
 There is no chroot: a site's folder belongs to its own account, and sshd only
 chroots into folders owned by root. A customer can therefore read what any

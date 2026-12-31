@@ -43,6 +43,7 @@ type Agent struct {
 
 	healthAt     time.Time
 	usageAt      time.Time
+	sshdChecked  bool
 	catchAllDone bool
 
 	logsAt   time.Time
@@ -102,6 +103,32 @@ func main() {
 	}
 }
 
+// sshdOpen reports whether sshd, by its own account of its settings for a site account, would read
+// keys from that account's folder. The folder is the account's: PHP can write a key there.
+func sshdOpen(settings string) bool {
+	for _, line := range strings.Split(strings.ToLower(settings), "\n") {
+		if strings.HasPrefix(line, "authorizedkeysfile ") {
+			for _, f := range strings.Fields(line)[1:] {
+				if f != "none" && !strings.HasPrefix(f, "/etc/") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// sshdCheck warns once when the sshd wiring from the README is missing or older than its second block.
+func (a *Agent) sshdCheck() {
+	if a.sshdChecked {
+		return
+	}
+	a.sshdChecked = true
+	if out, err := run("", "sshd", "-T", "-C", "user=wn-000000000000,host=localhost,addr=127.0.0.1"); err == nil && sshdOpen(out) {
+		log.Print("WARNING: sshd accepts SSH keys from a site's own folder, so a customer can sign in with a key of their own and forward ports. Add the block 'Match User wn-*' from the agent's README to sshd's configuration.")
+	}
+}
+
 func (a *Agent) Pass() {
 	// The panel's folders are read, renamed in and deleted from as root: none of them may be a link to elsewhere.
 	entries, _ := os.ReadDir(a.Generated)
@@ -115,6 +142,7 @@ func (a *Agent) Pass() {
 	if a.bad == nil || time.Since(a.badSince) > time.Hour {
 		a.bad, a.badSince = map[string]string{}, time.Now()
 	}
+	a.sshdCheck()
 	a.syncNginx()
 	a.syncCron()
 	a.jobs("databases", a.databaseJob)

@@ -116,6 +116,12 @@ sftp_key() { sftp -q -i /tmp/sftp-key -o IdentitiesOnly=yes -o StrictHostKeyChec
 check "SFTP: a public key signs in, and the key file is root's"            'echo "ls httpdocs" | sftp_key $U && [ "$(stat -c %U:%a /etc/webnoobs/sftp-keys/$U)" = root:644 ]'
 check "SFTP: the key gives no shell"                                      '! ssh -i /tmp/sftp-key -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes $U@127.0.0.1 id'
 check "SFTP: the key does not sign in to another site's account"          '! echo "ls" | sftp_key $(id -un $(stat -c %u $V/other.com/httpdocs))'
+# A key the customer plants in the site's folder (PHP runs as the account and can write there) must not sign in.
+ssh-keygen -q -t ed25519 -N "" -f /tmp/own-key
+runuser -u $U -- sh -c "mkdir -p $V/example.com/.ssh && chmod 700 $V/example.com/.ssh && cat > $V/example.com/.ssh/authorized_keys && chmod 600 $V/example.com/.ssh/authorized_keys" < /tmp/own-key.pub
+own_key() { timeout 8 ssh -i /tmp/own-key -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -N -L 9999:127.0.0.1:3306 $U@127.0.0.1; }
+check "SFTP on: a key planted in the site's folder does not sign in"      'own_key; [ $? = 255 ]'
+check "sshd's settings for site accounts pass the agent's check"          '! grep -q "WARNING: sshd" /tmp/agent.log'
 check "SFTP cannot reach the other site"                                  '! echo "ls $V/other.com/httpdocs" | sftp_as $U'
 check "the SFTP password opens no shell"                                  '! sshpass -p "$PLAIN" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null $U@127.0.0.1 id | grep -q uid'
 check "mailbox is in the Dovecot passwd file, hashed"                     'grep -q "^info@example.com:{SHA512-CRYPT}\\\$6\\\$" /etc/webnoobs/mail/passwd'
@@ -176,6 +182,7 @@ agent
 check "HTTPS serves the site with the changed limits"                     '[ "$(https)" = "php-ok 512M 128M $U" ]'
 check "the folder is protected over HTTPS too"                            '[ "$(curl -sk -o /dev/null -w "%{http_code}" --resolve example.com:443:127.0.0.1 https://example.com/secret/)" = 401 ]'
 check "plain HTTP redirects to HTTPS"                                     'curl -sI -H "Host: example.com" http://127.0.0.1/ | grep -qi "^location: https://example.com/"'
+check "SFTP off: the planted key does not sign in or forward ports"       'own_key; [ $? = 255 ]'
 check "SFTP off: the key is refused too"                                  '! echo "ls" | sftp_key $U'
 check "SFTP login is refused once it is off"                              '! echo "ls" | sftp_as $U'
 check "the removed site is gone: files, account, vhost, logins"           '[ ! -e /etc/webnoobs/protect/other.com ] && ! grep -q other /etc/nginx/conf.d/webnoobs-protect.conf && [ ! -e $V/other.com ] && ! id $O && [ ! -e /etc/nginx/sites-enabled/other.com.conf ] && ls /var/lib/webnoobs-agent/archive/other.com-*.tar.gz'

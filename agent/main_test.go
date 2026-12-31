@@ -402,6 +402,20 @@ func TestPlugins(t *testing.T) {
 	}
 }
 
+func TestSshdOpen(t *testing.T) {
+	for settings, open := range map[string]bool{
+		"port 22\nauthorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2\n": true,
+		"AuthorizedKeysFile none\n":                                 false,
+		"authorizedkeysfile /etc/webnoobs/sftp-keys/%u\n":           false,
+		"authorizedkeysfile /etc/webnoobs/sftp-keys/%u %h/.ssh/k\n": true,
+		"": false,
+	} {
+		if sshdOpen(settings) != open {
+			t.Errorf("%q: want open=%v", settings, open)
+		}
+	}
+}
+
 func TestPassRefusesLinkedFolders(t *testing.T) {
 	a, calls := setup(t, nil)
 	elsewhere := t.TempDir()
