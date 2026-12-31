@@ -242,7 +242,7 @@ if [ -f /panel ]; then
   api PATCH /domains/$ID '{"blocked_ips":[]}' >/dev/null; agent
   check "panel: lifting the block lets the address in again"                 '[ "$(curl -sk -o /dev/null -w "%{http_code}" --resolve $D:443:127.0.0.1 https://$D/)" = 200 ]'
   api PATCH /domains/$ID '{"offline":true}' >/dev/null; agent
-  check "panel: a site its owner took offline answers 503"                   '[ "$(curl -s -o /dev/null -w "%{http_code}" -H "Host: $D" http://127.0.0.1/)" = 503 ]'
+  check "panel: a site its owner took offline answers 503, over HTTPS too"   '[ "$(curl -s -o /dev/null -w "%{http_code}" -H "Host: $D" http://127.0.0.1/)" = 503 ] && [ "$(curl -sk -o /dev/null -w "%{http_code}" --resolve $D:443:127.0.0.1 https://$D/)" = 503 ] && [ "$(curl -s -o /dev/null -w "%{http_code}" -H "Host: $D" http://127.0.0.1/.well-known/acme-challenge/none)" = 404 ]'
   api PATCH /domains/$ID '{"offline":false}' >/dev/null; agent
   check "panel: back online, the site is served again"                       '[ "$(curl -sk -o /dev/null -w "%{http_code}" --resolve $D:443:127.0.0.1 https://$D/)" = 200 ]'
   api PATCH /domains/$ID '{"redirect_to":"https://example.org/new/"}' >/dev/null; agent

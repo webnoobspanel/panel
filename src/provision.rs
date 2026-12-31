@@ -149,7 +149,13 @@ pub fn nginx_config(cfg: &Config, d: &Vhost) -> Res<String> {
     let listen80 = "server {\n    listen 80;\n    listen [::]:80;\n";
 
     let mut out = format!("{HEADER}{listen80}{SERVER_NAME}");
-    if d.suspended {
+    if d.suspended && d.ssl_enabled {
+        // Also over HTTPS: without a block of its own, nginx would answer these names with another site.
+        // The challenge folder stays reachable so the certificate keeps renewing while the site is off.
+        out.push_str("    location /.well-known/acme-challenge/ { root @ROOT@; }\n    location / { return 503; }\n}\n");
+        out.push_str(HTTPS_HEAD);
+        out.push_str("    return 503;\n}\n");
+    } else if d.suspended {
         out.push_str("    return 503;\n}\n");
     } else {
         let body = if d.redirect_to.is_empty() { LOCATIONS } else { REDIRECT };

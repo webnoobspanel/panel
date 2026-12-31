@@ -131,7 +131,7 @@ func TestValidateVhost(t *testing.T) {
 	for file, want := range map[string]struct {
 		php string
 		ssl bool
-	}{"plain.conf": {"8.3", false}, "aliases.conf": {"8.3", false}, "ssl.conf": {"8.2", true}, "force-https.conf": {"8.4", true}, "suspended.conf": {"", false}, "redirect.conf": {"", true}} {
+	}{"plain.conf": {"8.3", false}, "aliases.conf": {"8.3", false}, "ssl.conf": {"8.2", true}, "force-https.conf": {"8.4", true}, "suspended.conf": {"", false}, "suspended-ssl.conf": {"", true}, "redirect.conf": {"", true}} {
 		php, ssl, err := validateVhost("example.com", root, golden(t, file))
 		if err != nil || php != want.php || ssl != want.ssl {
 			t.Errorf("%s: php=%q ssl=%v err=%v", file, php, ssl, err)

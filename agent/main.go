@@ -533,6 +533,7 @@ func validateVhost(name, root string, conf []byte) (php string, ssl bool, err er
 		"fastcgi_param SCRIPT_FILENAME $realpath_root$fastcgi_script_name;",
 		"location /.well-known/acme-challenge/ { root " + root + "; }",
 		"location / { return 301 https://$host$request_uri; }",
+		"location / { return 503; }",
 		"listen 443 ssl;", "listen [::]:443 ssl;", "http2 on;",
 		"ssl_certificate /etc/letsencrypt/live/" + name + "/fullchain.pem;",
 		"ssl_certificate_key /etc/letsencrypt/live/" + name + "/privkey.pem;",

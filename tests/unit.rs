@@ -74,7 +74,7 @@ fn vhost_with_aliases(name: &str, php: &str, ssl: bool, force: bool, suspended: 
 fn nginx_config_matches_what_the_agent_accepts() {
     // agent/testdata holds the files the agent's validator is tested against.
     for (file, php, ssl, force, suspended) in
-        [("plain.conf", "8.3", false, false, false), ("ssl.conf", "8.2", true, false, false), ("force-https.conf", "8.4", true, true, false), ("suspended.conf", "8.3", true, true, true)]
+        [("plain.conf", "8.3", false, false, false), ("ssl.conf", "8.2", true, false, false), ("force-https.conf", "8.4", true, true, false), ("suspended.conf", "8.3", false, false, true), ("suspended-ssl.conf", "8.3", true, true, true)]
     {
         let golden = fs::read_to_string(format!("agent/testdata/{file}")).unwrap().replace("\r\n", "\n");
         assert_eq!(vhost_config("example.com", php, ssl, force, suspended).unwrap(), golden, "{file}");
