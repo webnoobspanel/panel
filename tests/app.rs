@@ -891,6 +891,7 @@ fn admins_see_whether_the_agent_is_alive_and_which_services_run() {
     fs::create_dir_all(site.dir.join("generated/extract")).unwrap();
     fs::write(site.dir.join("generated/extract/1798700000002-000009-extract-alice-shop.com.json.failed"), "{}").unwrap();
     assert!(site.login("alice").get(&format!("/domains/{shop}")).text.contains("could not apply 2 changes to this site"));
+    assert!(site.login("alice").get(&format!("/domains/{shop}/files")).text.contains("could not unpack an archive"));
     fs::remove_file(site.dir.join("generated/extract/1798700000002-000009-extract-alice-shop.com.json.failed")).unwrap();
     fs::rename(site.dir.join("generated/mail/1798700000000-000007-autoreply-hello@alice-shop.com.json.failed"), site.dir.join("generated/mail/1798700000000-000007-autoreply-hello@my-alice-shop.com.json.failed")).unwrap();
     assert!(!site.login("alice").get(&format!("/domains/{shop}")).text.contains("could not apply"));

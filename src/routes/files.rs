@@ -175,8 +175,13 @@ pub fn register(r: &mut Routes) {
             )
         });
 
+        // An archive the agent gave up on: say so where the customer asked for it.
+        let unpack_failed = crate::services::failed_jobs(&rq.cx.app.cfg).iter().any(|j| j.kind == "extract" && j.is_for(&domain.name)).then(|| {
+            html!(r#"<div class="notice"><div><strong>The server could not unpack an archive.</strong> It may be damaged, too large, or the plan’s web space is used up. Unpack it on your computer and upload the files with SFTP.</div></div>"#)
+        });
         let body = html!(
             r#"
+      {}
       {}
       <section class="card">
         <div class="card-head">{}</div>
@@ -192,6 +197,7 @@ pub fn register(r: &mut Routes) {
 
       {}"#,
             domain_head(&domain, "files", user),
+            unpack_failed,
             breadcrumbs(&domain, &dir),
             up,
             rows,
