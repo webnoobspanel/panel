@@ -12,7 +12,7 @@
 # per check and exits non-zero if any failed.
 set -u
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq >/dev/null && apt-get install -y -qq nginx php8.4-fpm php8.4-cli php8.4-mysql mariadb-server postfix acl cron curl openssl gzip procps openssh-server openssh-client sshpass dovecot-core dovecot-lmtpd dovecot-sieve opendkim jq >/dev/null 2>&1 || { echo "FAIL install"; exit 1; }
+apt-get update -qq >/dev/null && apt-get install -y -qq nginx php8.4-fpm php8.4-cli php8.4-mysql mariadb-server postfix acl cron curl openssl gzip procps openssh-server openssh-client sshpass zip unzip dovecot-core dovecot-lmtpd dovecot-sieve opendkim jq >/dev/null 2>&1 || { echo "FAIL install"; exit 1; }
 
 # Containers have no systemd: map the three things the agent asks of it onto the init scripts.
 cat > /usr/local/bin/systemctl <<'S'
@@ -60,7 +60,7 @@ U=$(site_user example.com); O=$(site_user other.com)
 # The services reload in the background, so every run is followed by a short wait.
 agent() { PANEL_SECRET=test /agent -once >>/tmp/agent.log 2>&1; sleep 2; }
 
-mkdir -p $G/nginx $G/cron $G/databases $G/sftp $G/mail $G/forwards $G/restore $G/removed $G/protect $G/apps
+mkdir -p $G/extract $G/nginx $G/cron $G/databases $G/sftp $G/mail $G/forwards $G/restore $G/removed $G/protect $G/apps
 for d in example.com other.com; do
   mkdir -p $V/$d/httpdocs
   printf '<?php echo "php-ok ", ini_get("memory_limit"), " ", ini_get("upload_max_filesize"), " ", posix_getpwuid(posix_geteuid())["name"];' > $V/$d/httpdocs/index.php
@@ -175,6 +175,19 @@ fi
 check "the visit shows up in the published access log"                    'grep -q "GET / " $S/logs/example.com.access.log'
 check "nginx's own logs and the scheduled tasks are closed to other accounts" '! su -s /bin/sh $O -c "cat /var/log/nginx/wn-example.com.access.log /etc/cron.d/$U" && [ -s /var/log/nginx/wn-example.com.access.log ]'
 check "published logs are closed to other accounts"                       '! su -s /bin/sh $O -c "cat $S/logs/example.com.access.log" && su -s /bin/sh webnoobs -c "cat $S/logs/example.com.access.log"'
+
+# An uploaded archive is unpacked by the site's own account; what exists is kept, nothing lands outside.
+( cd /tmp && mkdir -p pack/sub && echo packed > pack/sub/new.txt && echo overwritten > pack/from-panel && cd pack && zip -qr ../site.zip . && tar -czf ../site.tar.gz sub && cd .. && echo evil > escaped.txt && zip -q evil.zip ../tmp/escaped.txt 2>/dev/null )
+mkdir -p $V/example.com/httpdocs/up && cp /tmp/site.zip /tmp/evil.zip $V/example.com/httpdocs/ && cp /tmp/site.tar.gz $V/example.com/httpdocs/up/ && chown -R $U: $V/example.com/httpdocs/up $V/example.com/httpdocs/*.zip
+echo '{"domain":"example.com","path":"site.zip"}' > $G/extract/1-000001-extract-example.com.json
+echo '{"domain":"example.com","path":"up/site.tar.gz"}' > $G/extract/1-000002-extract-example.com.json
+echo '{"domain":"example.com","path":"evil.zip"}' > $G/extract/1-000003-extract-example.com.json
+echo '{"domain":"example.com","path":"../../other.com/httpdocs/site.zip"}' > $G/extract/1-000004-extract-example.com.json
+agent
+check "an uploaded zip is unpacked by the site's account, existing files kept" '[ "$(cat $V/example.com/httpdocs/sub/new.txt)" = packed ] && [ "$(stat -c %U $V/example.com/httpdocs/sub/new.txt)" = $U ] && ! grep -q overwritten $V/example.com/httpdocs/from-panel'
+check "a tar.gz is unpacked into the folder it lies in"                    '[ "$(cat $V/example.com/httpdocs/up/sub/new.txt)" = packed ]'
+check "an archive does not write outside its folder, a path outside is refused" '[ ! -e $V/example.com/tmp/escaped.txt ] && [ ! -e $V/tmp/escaped.txt ] && [ -e $G/extract/1-000004-extract-example.com.json.failed ]'
+rm -f $G/extract/*.failed*
 
 # HTTPS with a forced redirect, changed limits; a removed site disappears.
 sed "s/php8.3/php8.4/; s/client_max_body_size 32m/client_max_body_size 128m/; s/memory_limit=256M/memory_limit=512M/" /src/testdata/force-https.conf > $G/nginx/example.com.conf

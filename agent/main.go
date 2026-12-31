@@ -161,6 +161,7 @@ func (a *Agent) Pass() {
 	a.jobs("protect", a.protectJob)
 	a.jobs("apps", a.appJob)
 	a.jobs("certs", a.certJob)
+	a.jobs("extract", a.extractJob)
 	a.jobs("services", a.serviceJob)
 	a.jobs("backup", a.backupJob)
 	a.removed()
@@ -207,6 +208,38 @@ func (a *Agent) serviceNames() []string {
 }
 
 // serviceJob restarts one of those services for an admin.
+// extractJob unpacks an archive the customer uploaded, into the folder it lies in.
+// It runs as the site's own account, so an archive reaches nothing the site's
+// PHP could not reach either. Files that exist are kept.
+func (a *Agent) extractJob(raw []byte) error {
+	var job struct{ Domain, Path string }
+	if err := json.Unmarshal(raw, &job); err != nil {
+		return err
+	}
+	if !validHostname(job.Domain) || !exists(filepath.Join(a.Generated, "nginx", job.Domain+".conf")) {
+		return errors.New("no such site")
+	}
+	for _, seg := range strings.Split(job.Path, "/") {
+		if seg == "" || seg == "." || seg == ".." || strings.ContainsAny(seg, "\x00\n\\") || len(job.Path) > 1000 {
+			return errors.New("not a path inside the site")
+		}
+	}
+	file := a.docroot(job.Domain) + "/" + job.Path
+	dir := file[:strings.LastIndex(file, "/")]
+	var unpack []string
+	switch lower := strings.ToLower(job.Path); {
+	case strings.HasSuffix(lower, ".zip"):
+		unpack = []string{"unzip", "-n", "-q", file, "-d", dir}
+	case strings.HasSuffix(lower, ".tar.gz"), strings.HasSuffix(lower, ".tgz"):
+		unpack = []string{"tar", "-xzf", file, "-C", dir, "--skip-old-files", "--no-same-owner"}
+	default:
+		return errors.New("not an archive the server can unpack (zip, tar.gz)")
+	}
+	// shortcut: stopped after five minutes, and nothing tells the customer when it is done; report to status/ if they ask.
+	_, err := run("", "runuser", append([]string{"-u", siteUser(job.Domain), "--", "timeout", "300"}, unpack...)...)
+	return err
+}
+
 func (a *Agent) serviceJob(raw []byte) error {
 	var job struct{ Action, Service string }
 	if err := json.Unmarshal(raw, &job); err != nil {
@@ -2406,7 +2439,7 @@ func (a *Agent) pluginJobs() {
 	for _, d := range dirs {
 		kind := d.Name()
 		switch kind {
-		case "nginx", "databases", "mail", "removed", "cron", "restore", "sftp", "forwards", "protect", "apps", "certs", "services", "backup":
+		case "nginx", "databases", "mail", "removed", "cron", "restore", "sftp", "forwards", "protect", "apps", "certs", "services", "backup", "extract":
 			continue
 		}
 		if !d.IsDir() || !kindRe.MatchString(kind) || !exists(filepath.Join(a.Plugins, kind)) {

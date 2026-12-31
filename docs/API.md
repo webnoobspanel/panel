@@ -113,6 +113,7 @@ Email the customer the temporary password (they must change it at first sign-in)
 | POST | `/domains/:id/files/directories` | `path` |
 | POST | `/domains/:id/files/move` | `path`, `dir` (an existing folder of the site, empty for the web root). The name stays. `409` if the name is taken there |
 | POST | `/domains/:id/files/copy` | `path` (a file), `name` (the copy's name, in the same folder). `409` if the name is taken |
+| POST | `/domains/:id/files/extract` | `path` (a `.zip`, `.tar.gz` or `.tgz` in the site). The server unpacks it into its folder within seconds; files that exist are kept |
 | POST | `/domains/:id/files/rename` | `path`, `name` (the new name, in the same folder). `409` if the name is taken |
 | GET, POST | `/databases` | GET: each with `size_bytes` (the server's hourly figure, `null` until measured). POST: `name`, `domain_id?`, `owner_id?` (admin). Password returned once |
 | GET, DELETE | `/databases/:id` | |

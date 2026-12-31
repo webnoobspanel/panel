@@ -439,6 +439,27 @@ func TestStatusFolderIsForThePanelOnly(t *testing.T) {
 	}
 }
 
+func TestExtractJob(t *testing.T) {
+	a, calls := setup(t, nil)
+	put(t, filepath.Join(a.Generated, "nginx", "example.com.conf"), golden(t, "plain.conf"))
+	user, root := siteUser("example.com"), a.docroot("example.com")
+	for body, want := range map[string]string{
+		`{"domain":"example.com","path":"up/site.ZIP"}`:       "runuser -u " + user + " -- timeout 300 unzip -n -q " + root + "/up/site.ZIP -d " + root + "/up",
+		`{"domain":"example.com","path":"site.tar.gz"}`:       "runuser -u " + user + " -- timeout 300 tar -xzf " + root + "/site.tar.gz -C " + root + " --skip-old-files --no-same-owner",
+		`{"domain":"example.com","path":"../other/site.zip"}`: "",
+		`{"domain":"example.com","path":"/etc/site.zip"}`:     "",
+		`{"domain":"example.com","path":"up//site.zip"}`:      "",
+		`{"domain":"example.com","path":"index.php"}`:         "",
+		`{"domain":"ghost.com","path":"site.zip"}`:            "",
+	} {
+		*calls = nil
+		err := a.extractJob([]byte(body))
+		if (want == "") != (err != nil) || (want == "" && len(*calls) != 0) || (want != "" && !ran(calls, want)) {
+			t.Errorf("%s: err %v, ran %q", body, err, *calls)
+		}
+	}
+}
+
 func TestSshdOpen(t *testing.T) {
 	for settings, open := range map[string]bool{
 		"port 22\nauthorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2\n": true,

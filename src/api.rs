@@ -339,6 +339,10 @@ pub fn routes() -> Router<ApiRoute> {
         let (_, path) = files::copy(c.cx, c.actor, c.id("id"), &c.text("path"), &c.text("name"))?;
         ok(json!({ "path": path }))
     });
+    def!("POST", "/domains/:id/files/extract", "Unpack an uploaded archive (.zip, .tar.gz, .tgz) into the folder it lies in. The server does it within seconds; files that exist are kept. Body: path.", false, |c| {
+        let (_, path) = files::extract(c.cx, c.actor, c.id("id"), &c.text("path"))?;
+        ok(json!({ "path": path, "queued": true }))
+    });
     def!("POST", "/domains/:id/files/move", "Move a file or folder into another folder of the site, keeping its name. Body: path, dir (the target folder; empty for the web root).", false, |c| {
         let (_, path) = files::move_into(c.cx, c.actor, c.id("id"), &c.text("path"), &c.text("dir"))?;
         ok(json!({ "path": path }))

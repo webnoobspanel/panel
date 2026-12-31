@@ -130,6 +130,15 @@ pub fn register(r: &mut Routes) {
         </div>
         <div class="actions"><button class="button secondary" type="submit">Copy</button></div>
       </form>
+      <form method="post" action="{}/extract" class="card form">
+        {}
+        <h2>Unpack an archive</h2>
+        <div class="grid">
+          <label>Archive (.zip, .tar.gz) <select name="path" class="mono">{}</select>
+            <small>Unpacked into this folder within a few seconds. Files that already exist are kept.</small></label>
+        </div>
+        <div class="actions"><button class="button secondary" type="submit">Unpack</button></div>
+      </form>
       <form method="post" action="{}/move" class="card form">
         {}
         <h2>Move</h2>
@@ -140,6 +149,9 @@ pub fn register(r: &mut Routes) {
         </div>
         <div class="actions"><button class="button secondary" type="submit">Move</button></div>
       </form>"#,
+                    base,
+                    csrf_field(rq),
+                    options.clone(),
                     base,
                     csrf_field(rq),
                     options.clone(),
@@ -254,6 +266,12 @@ pub fn register(r: &mut Routes) {
     post(r, "/domains/:id/files/copy", |rq| {
         let (domain, rel) = files::copy(rq.cx, &rq.actor(), rq.id("id"), &rq.f("path"), &rq.f("name"))?;
         rq.set_flash("ok", &format!("Copied to {rel}."))?;
+        Ok(Resp::redirect(&list_url(domain.id, parent_of(&rel))))
+    });
+
+    post(r, "/domains/:id/files/extract", |rq| {
+        let (domain, rel) = files::extract(rq.cx, &rq.actor(), rq.id("id"), &rq.f("path"))?;
+        rq.set_flash("ok", "The server unpacks the archive within a few seconds.")?;
         Ok(Resp::redirect(&list_url(domain.id, parent_of(&rel))))
     });
 

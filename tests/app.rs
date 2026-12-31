@@ -255,6 +255,14 @@ fn file_manager_traversal_is_refused_normal_edits_work() {
     assert!(docroot.join("main.css").exists());
     mv("main.css", "static");
     alice.post(&format!("/domains/{id}/files/delete"), &[("path", "static/css")]);
+    // Unpack: only an archive that exists in the site becomes a job for the agent.
+    std::fs::write(docroot.join("static/site.ZIP"), b"PK").unwrap();
+    for path in ["static/site.ZIP", "static/main.css", "static/gone.zip", "../../x.zip", "static"] {
+        alice.post(&format!("/domains/{id}/files/extract"), &[("path", path)]);
+    }
+    let jobs = site.generated("extract");
+    assert!(jobs.len() == 1 && jobs[0].1.contains(r#""domain":"alice-shop.com""#) && jobs[0].1.contains(r#""path":"static/site.ZIP""#), "{jobs:?}");
+    std::fs::remove_file(docroot.join("static/site.ZIP")).unwrap();
     // Copy: a file, under a free name in its own folder.
     let mut cp = |path: &str, name: &str| alice.post(&format!("/domains/{id}/files/copy"), &[("path", path), ("name", name)]);
     cp("static/main.css", "main.css.bak");

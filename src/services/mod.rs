@@ -67,7 +67,7 @@ impl FailedJob {
     /// Whether the job was for this site or database: the thing itself, one of a site's mailboxes, or an action on it.
     /// The action words are the ones provision.rs puts in front of the name.
     pub fn is_for(&self, domain: &str) -> bool {
-        self.label == domain || self.label.ends_with(&format!("@{domain}")) || ["set", "disable", "keys", "delete", "copy", "wordpress", "create", "password", "drop"].iter().any(|action| self.label == format!("{action}-{domain}"))
+        self.label == domain || self.label.ends_with(&format!("@{domain}")) || ["set", "disable", "keys", "delete", "copy", "wordpress", "extract", "create", "password", "drop"].iter().any(|action| self.label == format!("{action}-{domain}"))
     }
 }
 
