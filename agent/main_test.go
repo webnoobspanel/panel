@@ -1241,7 +1241,15 @@ func TestOwnCertificate(t *testing.T) {
 
 	// Going back to Let's Encrypt: if certbot fails the customer's certificate stays.
 	fail["certbot"] = errors.New("exit status 1")
+	put(t, filepath.Join(a.LEDir, "archive", "example.com", "privkey1.pem"), []byte("certbot's old"))
+	put(t, filepath.Join(a.LEDir, "live", "example.com", "README"), []byte("certbot's"))
 	job(map[string]any{"action": "delete", "domain": "example.com"})
+	if exists(filepath.Join(a.LEDir, "archive", "example.com")) || exists(filepath.Join(a.LEDir, "live", "example.com", "README")) {
+		t.Error("certbot's leftovers are in the way of a new certificate")
+	}
+	if last := (*calls)[len(*calls)-1]; last != "systemctl reload nginx" {
+		t.Errorf("nginx not reloaded once the certificate was back; last ran %q", last)
+	}
 	if got, _ := os.ReadFile(fullchain); string(got) != good || !exists(mark) || status()["state"] != "installed" || status()["error"] == nil {
 		t.Fatalf("certificate lost on a failed switch: %v", status())
 	}

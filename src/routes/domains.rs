@@ -293,12 +293,15 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
                     r#"<dl class="facts">
           <dt>Names</dt><dd class="mono" translate="no">{}</dd>
           <dt>Issued by</dt><dd translate="no">{}</dd>
-          <dt>Runs out</dt><dd class="mono">{}</dd>
+          <dt>Runs out</dt><dd class="mono">{}{}</dd>
         </dl>
-        <p class="hint">Nothing renews this certificate. Install the new one here before that day.</p>"#,
+        <p class="hint">Nothing renews this certificate. Install the new one here before that day.</p>
+        {}"#,
                     c.names.join(", "),
                     c.issuer,
-                    c.expires
+                    c.expires,
+                    (c.expires.as_str() < crate::sys::iso_date(crate::sys::now()).as_str()).then(|| html!(r#" <em class="pill red">expired</em>"#)),
+                    (!domain.ssl_enabled).then(|| html!(r#"<p class="hint">HTTPS is off for this site, so the certificate is not used yet. Turn on HTTPS in the settings above.</p>"#))
                 )
             }),
             (!c.error.is_empty()).then(|| html!(r#"<p><em class="pill red">failed</em> <span translate="no">{}</span></p>"#, c.error))

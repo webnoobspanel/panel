@@ -777,9 +777,9 @@ func (a *Agent) dropCert(name string) error {
 		return nil
 	}
 	undo := keep(fullchain, privkey, mark)
-	for _, f := range []string{fullchain, privkey, mark} {
-		os.Remove(f)
-	}
+	// Also what certbot left from before the customer's certificate: it refuses to issue into a folder that exists.
+	os.RemoveAll(filepath.Dir(fullchain))
+	os.RemoveAll(filepath.Join(a.LEDir, "archive", name))
 	conf, err := readInput(filepath.Join(a.Generated, "nginx", name+".conf"))
 	if err == nil {
 		if _, ssl, verr := validateVhost(name, a.docroot(name), conf); verr == nil && ssl {
@@ -789,6 +789,8 @@ func (a *Agent) dropCert(name string) error {
 	if err != nil {
 		if !exists(renewal) {
 			undo()
+			// The failed attempt left nginx serving the site without HTTPS; the files are back, so is the vhost.
+			run("", "systemctl", "reload", "nginx")
 		}
 		log.Printf("certs: %s: %v", name, err)
 		return errors.New("Let's Encrypt gave no certificate, so yours stays; the server's log has the reason")
