@@ -845,7 +845,7 @@ func keep(files ...string) func() {
 // certJob installs a certificate the customer brought for their site, or
 // removes it again so the site goes back to Let's Encrypt. What the panel
 // shows comes from status/certs/<domain>.json.
-// shortcut: nothing renews such a certificate or warns before it runs out; the panel shows the date.
+// shortcut: nothing renews such a certificate; the panel warns its owner 30 days before it runs out.
 func (a *Agent) certJob(raw []byte) error {
 	var job struct {
 		Action, Domain, Cert string

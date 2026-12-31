@@ -1208,6 +1208,10 @@ fn an_own_certificate_reaches_the_agent_with_the_key_sealed() {
     fs::write(site.dir.join("status/certs/alice-shop.com.json"), format!(r#"{{"state":"installed","names":["alice-shop.com","*.alice-shop.com","*.com"],"not_after":"{soon}","issuer":"Some CA"}}"#)).unwrap();
     let page = alice.get(&format!("/domains/{id}")).text;
     assert!(page.contains(r#"not valid for <span class="mono" translate="no">www.alice-store.com</span>"#) && page.contains("runs out soon"), "{page}");
+    // The dashboard says so too, to the owner and nobody else's customer.
+    assert!(alice.get("/").text.contains("A certificate you brought runs out"));
+    site.user("carol", "customer");
+    assert!(!site.login("carol").get("/").text.contains("A certificate you brought runs out"));
     fs::write(site.dir.join("status/certs/alice-shop.com.json"), r#"{"state":"installed","names":["alice-shop.com"],"not_after":"2020-05-01T12:00:00Z","issuer":"Some CA"}"#).unwrap();
     assert!(alice.get(&format!("/domains/{id}")).text.contains(r#"<em class="pill red">expired</em>"#));
 
