@@ -98,6 +98,7 @@ check "a whole site can be protected, certificate renewal stays possible" '[ "$(
 check "another site cannot read the login file"                           '! su -s /bin/sh $O -c "cat /etc/webnoobs/protect/example.com/*" && su -s /bin/sh www-data -c "cat /etc/webnoobs/protect/example.com/*"'
 check "WordPress: installed, and the panel is told so"                    'grep -q "\"state\":\"installed\"" $S/apps/$WP.json'
 check "WordPress: the site shows the chosen title"                        'page $WP | grep -q "My Little Shop"'
+page $WP | grep -q "My Little Shop" || { echo "--- WordPress answered: $(code $WP /) ---"; page $WP | head -c 400; echo; tail -5 /var/log/nginx/error.log /var/log/nginx/wn-$WP.error.log 2>/dev/null; }
 check "WordPress: the admin signs in with the password from the job"      'curl -s -o /dev/null -D - -H "Host: $WP" --data-urlencode "log=boss" --data-urlencode "pwd=$PLAIN" http://127.0.0.1/wp-login.php | grep -qi "^location: http://$WP/wp-admin/" && [ "$(code $WP /wp-login.php --data log=boss\&pwd=wrong)" = 200 ]'
 check "WordPress: another site cannot read its config; nothing is left over" '[ "$(stat -c "%U" $V/$WP/httpdocs/wp-config.php)" = "$X" ] && su -s /bin/sh $X -c "cat $V/$WP/httpdocs/wp-config.php" && ! su -s /bin/sh $U -c "cat $V/$WP/httpdocs/wp-config.php" && [ ! -e $V/$WP/.wn-wordpress ]'
 check "the agent reported the vhost as applied"                           'grep -q "\"state\":\"applied\"" $S/example.com.json'
