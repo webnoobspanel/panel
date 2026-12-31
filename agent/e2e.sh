@@ -97,9 +97,12 @@ check "the rest of the site stays open"                                   '[ "$(
 check "a whole site can be protected, certificate renewal stays possible" '[ "$(code other.com /)$(code other.com /secret/notes.txt)" = 401401 ] && [ "$(code other.com /.well-known/acme-challenge/token)$(code other.com /.well-known/acme-challenge/missing)" = 200401 ] && [ "$(code other.com / -u bob:$PLAIN)" = 200 ]'
 check "another site cannot read the login file"                           '! su -s /bin/sh $O -c "cat /etc/webnoobs/protect/example.com/*" && su -s /bin/sh www-data -c "cat /etc/webnoobs/protect/example.com/*"'
 check "WordPress: installed, and the panel is told so"                    'grep -q "\"state\":\"installed\"" $S/apps/$WP.json'
-check "WordPress: the site shows the chosen title"                        'page $WP | grep -q "My Little Shop"'
-page $WP | grep -q "My Little Shop" || { echo "--- WordPress answered: $(code $WP /) ---"; page $WP | head -c 400; echo; tail -5 /var/log/nginx/error.log /var/log/nginx/wn-$WP.error.log 2>/dev/null; }
-check "WordPress: the admin signs in with the password from the job"      'curl -s -o /dev/null -D - -H "Host: $WP" --data-urlencode "log=boss" --data-urlencode "pwd=$PLAIN" http://127.0.0.1/wp-login.php | grep -qi "^location: http://$WP/wp-admin/" && [ "$(code $WP /wp-login.php --data log=boss\&pwd=wrong)" = 200 ]'
+# Both answers are kept: this step has failed in CI twice, and a second request then looked fine.
+WPPAGE=$(curl -s -i -H "Host: $WP" http://127.0.0.1/)
+WPLOGIN=$(curl -s -i -H "Host: $WP" --data-urlencode "log=boss" --data-urlencode "pwd=$PLAIN" http://127.0.0.1/wp-login.php)
+check "WordPress: the site shows the chosen title"                        'echo "$WPPAGE" | grep -q "My Little Shop"'
+check "WordPress: the admin signs in with the password from the job"      'echo "$WPLOGIN" | grep -qi "^location: http://$WP/wp-admin/" && [ "$(code $WP /wp-login.php --data log=boss\&pwd=wrong)" = 200 ]'
+{ echo "$WPPAGE" | grep -q "My Little Shop" && echo "$WPLOGIN" | grep -qi "^location: http://$WP/wp-admin/"; } || { echo "--- WordPress page ---"; echo "$WPPAGE" | head -c 600; echo; echo "--- WordPress login ---"; echo "$WPLOGIN" | head -c 900; echo; tail -5 /var/log/nginx/error.log /var/log/nginx/wn-$WP.error.log 2>/dev/null; }
 check "WordPress: another site cannot read its config; nothing is left over" '[ "$(stat -c "%U" $V/$WP/httpdocs/wp-config.php)" = "$X" ] && su -s /bin/sh $X -c "cat $V/$WP/httpdocs/wp-config.php" && ! su -s /bin/sh $U -c "cat $V/$WP/httpdocs/wp-config.php" && [ ! -e $V/$WP/.wn-wordpress ]'
 check "the agent reported the vhost as applied"                           'grep -q "\"state\":\"applied\"" $S/example.com.json'
 check "the panel user can write into the site (ACL)"                      'su -s /bin/sh webnoobs -c "touch $V/example.com/httpdocs/from-panel"'
