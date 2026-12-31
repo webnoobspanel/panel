@@ -4,7 +4,7 @@ use super::databases::{self, Database};
 use super::domains::{domain_for, writable_domain_for, Domain};
 use super::{audit, Actor};
 use crate::error::{http, invalid, Res};
-use crate::provision::{write_backup_job, write_db_restore_job, write_restore_job};
+use crate::provision::{write_backup_job, write_db_backup_job, write_db_restore_job, write_restore_job};
 use crate::Cx;
 
 fn is_day(v: &str) -> bool {
@@ -44,12 +44,26 @@ pub fn db_restore(cx: Cx, actor: &Actor, id: i64, day: &str) -> Res<Database> {
     Ok(database)
 }
 
+/// One at a time per site or database: a backup is heavy, and a second request would only repeat the first.
+fn waiting(cx: Cx, name: &str) -> bool {
+    std::fs::read_dir(cx.app.cfg.generated_dir.join("backup")).ok().is_some_and(|dir| dir.flatten().any(|e| e.file_name().to_string_lossy().ends_with(&format!("-{name}.json"))))
+}
+
+/// Asks the agent for a dump of the database right now. It becomes today's backup of it.
+pub fn db_now(cx: Cx, actor: &Actor, id: i64) -> Res<Database> {
+    let database = databases::get(cx, actor, id)?;
+    if waiting(cx, &database.name) {
+        return invalid("A backup of this database is already being made.");
+    }
+    write_db_backup_job(cx, &database.name)?;
+    audit(cx, actor, "backup.now", Some(&database.name))?;
+    Ok(database)
+}
+
 /// Asks the agent for a backup of the site's files right now. It becomes today's backup.
 pub fn now(cx: Cx, actor: &Actor, domain_id: i64) -> Res<Domain> {
     let domain = writable_domain_for(cx, &actor.user, domain_id)?;
-    // One at a time per site: archiving is heavy, and a second request would only repeat the first.
-    let waiting = std::fs::read_dir(cx.app.cfg.generated_dir.join("backup")).ok().is_some_and(|dir| dir.flatten().any(|e| e.file_name().to_string_lossy().ends_with(&format!("-{}.json", domain.name))));
-    if waiting {
+    if waiting(cx, &domain.name) {
         return invalid("A backup of this site is already being made.");
     }
     write_backup_job(cx, &domain.name)?;

@@ -1554,19 +1554,64 @@ func (a *Agent) publishBackups(name string) {
 	}
 }
 
+// publishDumps does the same for a database.
+func (a *Agent) publishDumps(db string) {
+	days := []string{}
+	kept, _ := filepath.Glob(filepath.Join(a.BackupDir, "databases", db, "20*.sql.gz"))
+	for _, k := range kept {
+		days = append(days, strings.TrimSuffix(filepath.Base(k), ".sql.gz"))
+	}
+	raw, _ := json.Marshal(days)
+	if err := writeAtomic(filepath.Join(a.StatusDir, "backups", "db", db+".json"), raw, 0o644); err != nil {
+		log.Printf("backup: %v", err)
+	}
+}
+
+// dumpNow makes today's dump of one database right now.
+func (a *Agent) dumpNow(db string) error {
+	switch db {
+	case "mysql", "sys", "information_schema", "performance_schema":
+		return errors.New("not a customer's database")
+	}
+	if !identRe.MatchString(db) {
+		return errors.New("bad database name")
+	}
+	dir := filepath.Join(a.BackupDir, "databases", db)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	part := filepath.Join(dir, "now.part")
+	_, err := run("", "mysqldump", "--single-transaction", "--result-file="+part, "--", db)
+	if err == nil {
+		_, err = run("", "gzip", "-f", part)
+	}
+	if err == nil {
+		err = os.Rename(part+".gz", filepath.Join(dir, time.Now().Format("2006-01-02")+".sql.gz"))
+	}
+	os.Remove(part)
+	os.Remove(part + ".gz")
+	if err == nil {
+		a.publishDumps(db)
+	}
+	return err
+}
+
 // backupJob makes today's backup of one site's files right now, for someone
 // about to change the site. Today's nightly one, if there is one, is replaced
 // only once the new archive is complete.
 func (a *Agent) backupJob(raw []byte) error {
-	var job struct{ Domain string }
+	var job struct{ Domain, Database string }
 	if err := json.Unmarshal(raw, &job); err != nil {
 		return err
 	}
-	if !validHostname(job.Domain) || !exists(filepath.Join(a.Generated, "nginx", job.Domain+".conf")) {
-		return errors.New("no such site")
-	}
 	if a.BackupDir == "" {
 		return errors.New("backups are off")
+	}
+	if job.Database != "" {
+		return a.dumpNow(job.Database)
+	}
+	if !validHostname(job.Domain) || !exists(filepath.Join(a.Generated, "nginx", job.Domain+".conf")) {
+		return errors.New("no such site")
 	}
 	dir := filepath.Join(a.BackupDir, job.Domain)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -1640,15 +1685,7 @@ func (a *Agent) backup(now time.Time) {
 		dir := filepath.Join(a.BackupDir, "databases", db)
 		file := filepath.Join(dir, day+".sql")
 		one(dir, []string{"mysqldump", "--single-transaction", "--result-file=" + file, "--", db}, []string{"gzip", "-f", file})
-		days := []string{}
-		kept, _ := filepath.Glob(filepath.Join(dir, "20*.sql.gz"))
-		for _, k := range kept {
-			days = append(days, strings.TrimSuffix(filepath.Base(k), ".sql.gz"))
-		}
-		raw, _ := json.Marshal(days)
-		if err := writeAtomic(filepath.Join(a.StatusDir, "backups", "db", db+".json"), raw, 0o644); err != nil {
-			log.Printf("backup: %v", err)
-		}
+		a.publishDumps(db)
 	}
 	log.Printf("backup: done for %s", day)
 }

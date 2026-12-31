@@ -164,6 +164,7 @@ pub fn register(r: &mut Routes) {
             r#"
       {}
       <section class="card">
+        <div class="card-head"><h2>Backups</h2>{}</div>
         {}
       </section>"#,
             page_head(
@@ -174,9 +175,16 @@ pub fn register(r: &mut Routes) {
                     ..Head::default()
                 }
             ),
+            post_button(rq, &format!("/databases/{}/backups/now", database.id), "Back up now", Btn::default()),
             list
         );
         rq.page(&format!("Backups · {}", database.name), "databases", body)
+    });
+
+    post(r, "/databases/:id/backups/now", |rq| {
+        let database = backups::db_now(rq.cx, &rq.actor(), rq.id("id"))?;
+        rq.set_flash("ok", "Backup requested. It shows up here as today’s within a few minutes.")?;
+        Ok(Resp::redirect(&format!("/databases/{}/backups", database.id)))
     });
 
     post(r, "/databases/:id/backups/restore", |rq| {

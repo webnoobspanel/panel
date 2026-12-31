@@ -1157,4 +1157,15 @@ fn a_backup_can_be_asked_for_now_but_only_one_at_a_time() {
     fs::remove_file(site.dir.join("generated/backup").join(&jobs[0].0)).unwrap();
     alice.post(&url, &[]);
     assert_eq!(site.generated("backup").len(), 1);
+
+    // The same for a database, and not for somebody else's.
+    alice.post("/databases", &[("name", "shop")]);
+    let db = site.count("SELECT id FROM databases");
+    assert!(alice.get(&format!("/databases/{db}/backups")).text.contains("Back up now"));
+    site.login("mallory").post(&format!("/databases/{db}/backups/now"), &[]);
+    assert_eq!(site.generated("backup").len(), 1);
+    alice.post(&format!("/databases/{db}/backups/now"), &[]);
+    alice.post(&format!("/databases/{db}/backups/now"), &[]);
+    let jobs = site.generated("backup");
+    assert!(jobs.len() == 2 && jobs.iter().any(|j| j.1.contains(r#""database":"alice_shop""#)), "{jobs:?}");
 }

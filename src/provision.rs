@@ -266,6 +266,12 @@ pub fn write_backup_job(cx: Cx, domain: &str) -> Res<()> {
     write_job(cx, "backup", &name, json!({ "domain": name, "at": iso(now()) }))
 }
 
+/// Asks the agent to dump the database now, as today's backup of it.
+pub fn write_db_backup_job(cx: Cx, database: &str) -> Res<()> {
+    let name = db_identifier(database)?;
+    write_job(cx, "backup", &name, json!({ "database": name, "at": iso(now()) }))
+}
+
 /// Asks the agent to load a database's nightly dump of that day back into it.
 pub fn write_db_restore_job(cx: Cx, database: &str, day: &str) -> Res<()> {
     let name = db_identifier(database)?;

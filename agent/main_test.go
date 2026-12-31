@@ -1367,4 +1367,39 @@ func TestBackupNow(t *testing.T) {
 	if f := job("ghost.com"); !exists(f+".failed") || exists(filepath.Join(a.BackupDir, "ghost.com")) {
 		t.Error("backed up a site that does not exist")
 	}
+
+	// A database on request: dumped next to the nightly ones, as today's.
+	dump := func(db string) string {
+		f := filepath.Join(a.Generated, "backup", "2.json")
+		os.Remove(f + ".failed")
+		put(t, f, []byte(`{"database":"`+db+`"}`))
+		a.jobs("backup", a.backupJob)
+		return f
+	}
+	dbDir := filepath.Join(a.BackupDir, "databases", "alice_shop")
+	todayDump := filepath.Join(dbDir, time.Now().Format("2006-01-02")+".sql.gz")
+	put(t, todayDump, []byte("nightly"))
+	fail["mysqldump"] = errors.New("exit status 2")
+	if f := dump("alice_shop"); !exists(f + ".failed") {
+		t.Fatal("a failed dump was reported as done")
+	}
+	if got, _ := os.ReadFile(todayDump); string(got) != "nightly" {
+		t.Fatalf("after a failed dump: %q", got)
+	}
+	delete(fail, "mysqldump")
+	put(t, filepath.Join(dbDir, "now.part.gz"), []byte("fresh")) // what the faked gzip would have left
+	if f := dump("alice_shop"); exists(f+".failed") || !ran(calls, "mysqldump --single-transaction --result-file="+filepath.Join(dbDir, "now.part")+" -- alice_shop") || !ran(calls, "gzip -f "+filepath.Join(dbDir, "now.part")) {
+		t.Fatalf("ran %q", *calls)
+	}
+	if got, _ := os.ReadFile(todayDump); string(got) != "fresh" || exists(filepath.Join(dbDir, "now.part.gz")) {
+		t.Fatalf("today's dump is %q", got)
+	}
+	if list, _ := os.ReadFile(filepath.Join(a.StatusDir, "backups", "db", "alice_shop.json")); !strings.Contains(string(list), time.Now().Format("2006-01-02")) {
+		t.Errorf("panel list: %s", list)
+	}
+	for _, bad := range []string{"mysql", "x; rm -rf /", "../etc"} {
+		if f := dump(bad); !exists(f + ".failed") {
+			t.Errorf("dumped %q", bad)
+		}
+	}
 }

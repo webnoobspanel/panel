@@ -257,6 +257,10 @@ pub fn routes() -> Router<ApiRoute> {
     });
 
     def!("GET", "/databases/:id/backups", "List the days a dump of the database exists for.", false, |c| ok(json!(backups::db_list(c.cx, c.actor, c.id("id"))?.1)));
+    def!("POST", "/databases/:id/backups", "Dump the database now. It becomes today's backup of it and replaces the nightly one of today.", false, |c| {
+        backups::db_now(c.cx, c.actor, c.id("id"))?;
+        ok(json!({ "queued": true }))
+    });
     def!("POST", "/databases/:id/backups/restore", "Load a nightly dump back into the database. Body: day (YYYY-MM-DD).", false, |c| {
         let day = v::s(c.body.get("day"));
         let database = backups::db_restore(c.cx, c.actor, c.id("id"), &day)?;
