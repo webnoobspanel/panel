@@ -159,6 +159,8 @@ Not translated: the audit log's action codes (`login.success`), dates (ISO forma
 
 The schema is versioned (`PRAGMA user_version`). On start, the panel applies any pending migrations from `migrations/` in order, each in its own transaction. It refuses to start against a database newer than the code. Released migrations are never edited; changes go in a new one.
 
+**Servers set up before 2026-12-31: update sshd by hand.** The SSH server's configuration in [`agent/README.md`](agent/README.md#sftp-wiring-once) got a second block (`Match User wn-*`) and one more line in the first. Without the second block a customer can sign in over SSH with a key placed in the site's own folder and forward ports. The agent does not change sshd; until the block is there it logs a warning every hour and the dashboard shows one to admins.
+
 ## Known limits (read before production)
 
 - **Run behind a TLS reverse proxy** (nginx, Caddy). The panel itself only speaks plain HTTP and has no slow-request timeouts of its own; the proxy provides both. Set `PANEL_TRUST_PROXY=1` and `PANEL_ORIGIN`, and make sure the proxy *overwrites* `X-Forwarded-For`. Allow request bodies of 33 MB there (nginx: `client_max_body_size 33m;`), or uploads in the file manager stop at the proxy's own limit.
