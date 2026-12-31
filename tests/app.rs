@@ -780,6 +780,13 @@ fn admins_see_whether_the_agent_is_alive_and_which_services_run() {
     fs::create_dir_all(site.dir.join("generated/mail")).unwrap();
     fs::write(site.dir.join("generated/mail/1798700000000-000007-autoreply-hello@alice-shop.com.json.failed"), r#"{"password":"v1.sealed"}"#).unwrap();
     fs::write(site.dir.join("generated/mail/1798700000000-000007-autoreply-hello@alice-shop.com.json.failed.reason"), "chown: <b>no</b> such user").unwrap();
+    // The owner of the site learns that it failed, not why; the owner of a similarly named site learns nothing.
+    let shop: i64 = site.login("alice").post("/domains", &[("name", "alice-shop.com"), ("php_version", "8.3")]).location().rsplit('/').next().unwrap().parse().unwrap();
+    let page = site.login("alice").get(&format!("/domains/{shop}")).text;
+    assert!(page.contains("could not apply 1 changes to this site") && page.contains(">mail<") && !page.contains("such user"), "{page}");
+    fs::rename(site.dir.join("generated/mail/1798700000000-000007-autoreply-hello@alice-shop.com.json.failed"), site.dir.join("generated/mail/1798700000000-000007-autoreply-hello@my-alice-shop.com.json.failed")).unwrap();
+    assert!(!site.login("alice").get(&format!("/domains/{shop}")).text.contains("could not apply"));
+    fs::rename(site.dir.join("generated/mail/1798700000000-000007-autoreply-hello@my-alice-shop.com.json.failed"), site.dir.join("generated/mail/1798700000000-000007-autoreply-hello@alice-shop.com.json.failed")).unwrap();
     let page = root.get("/").text;
     assert!(page.contains("could not apply 1 changes") && page.contains("mail · autoreply-hello@alice-shop.com") && page.contains("chown: &lt;b&gt;no&lt;/b&gt; such user") && !page.contains("v1.sealed"), "{page}");
     assert!(!site.login("alice").get("/").text.contains("could not apply"));

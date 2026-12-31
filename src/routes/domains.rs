@@ -369,8 +369,26 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
         _ => html!(r#"<em class="pill">waiting for the agent</em>"#),
     };
 
+    // Jobs of this site the agent gave up on. The owner learns that something failed; the reason
+    // (it can name paths and commands of the server) is on the admin's dashboard.
+    let name = &domain.name;
+    let failed: Vec<String> = crate::services::failed_jobs(&rq.cx.app.cfg)
+        .into_iter()
+        .filter(|j| j.label == *name || j.label == format!("copy-{name}") || j.label.ends_with(&format!("@{name}")))
+        .map(|j| j.kind)
+        .collect();
+    let failed_notice = (!failed.is_empty()).then(|| {
+        html!(
+            r#"<div class="notice"><div><strong>The server could not apply {} changes to this site</strong> (<span class="mono" translate="no">{}</span>). {}</div></div>"#,
+            failed.len().to_string(),
+            failed.join(", "),
+            if user.is_admin { html!(r#"The reasons are on the <a href="/">dashboard</a>."#) } else { html!("Make the change again; if it fails once more, ask the administrator of this server.") }
+        )
+    });
+
     let body = html!(
         r#"
+      {}
       {}
       <div class="split">
         <form method="post" action="{}/settings" class="card form">
@@ -427,6 +445,7 @@ fn show(rq: &Rq) -> crate::error::Res<Resp> {
         </div>
       </section>"#,
         domain_head(&domain, "settings", user),
+        failed_notice,
         base,
         csrf_field(rq),
         on(locked, "disabled"),
