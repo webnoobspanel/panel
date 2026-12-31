@@ -1496,6 +1496,15 @@ func TestBackupCopy(t *testing.T) {
 	if why, _ := os.ReadFile(filepath.Join(a.Generated, "backup", "1.json.failed.reason")); string(why) != "bad copy request" {
 		t.Errorf("reason: %q", why)
 	}
+	// A job folder that is a link to somewhere else is not worked on at all.
+	elsewhere := t.TempDir()
+	put(t, filepath.Join(elsewhere, "1.json"), []byte(`{"domain":"example.com","day":"2026-01-05"}`))
+	if err := os.Symlink(elsewhere, filepath.Join(a.Generated, "restore")); err == nil {
+		a.jobs("restore", a.restoreJob)
+		if left, _ := os.ReadDir(elsewhere); len(left) != 1 || left[0].Name() != "1.json" {
+			t.Fatalf("worked in a linked folder: %v", left)
+		}
+	}
 	// The reason is never written through a link planted in the panel's folder.
 	victim := filepath.Join(t.TempDir(), "victim")
 	put(t, victim, []byte("untouched"))

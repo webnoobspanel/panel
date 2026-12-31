@@ -1096,6 +1096,10 @@ php_admin_value[open_basedir] = %s/%s/:/tmp/
 // jobs runs every *.json in generated/<kind>, oldest first. A finished job is
 // deleted; a failed one is renamed to *.failed so it is not retried forever.
 func (a *Agent) jobs(kind string, handle func(raw []byte) error) {
+	// The folder is the panel's. A link in its place would have root rename and create files somewhere else.
+	if st, err := os.Lstat(filepath.Join(a.Generated, kind)); err != nil || !st.IsDir() {
+		return
+	}
 	files, _ := filepath.Glob(filepath.Join(a.Generated, kind, "*.json"))
 	sort.Strings(files)
 	for _, f := range files {
