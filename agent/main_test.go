@@ -1517,3 +1517,29 @@ func TestBackupCopy(t *testing.T) {
 		t.Errorf("ran %q", got)
 	}
 }
+
+func TestCatchAll(t *testing.T) {
+	fail := map[string]error{}
+	a, calls := setup(t, fail)
+	file := filepath.Join(a.NginxDir, "000-webnoobs-default.conf")
+	// nginx refuses it (another default_server is configured): nothing stays behind.
+	fail["nginx"] = errors.New("duplicate default server")
+	a.catchAll()
+	if exists(file) {
+		t.Fatal("left a file nginx refused")
+	}
+	delete(fail, "nginx")
+	a.catchAllDone = false
+	a.catchAll()
+	conf, _ := os.ReadFile(file)
+	if !strings.Contains(string(conf), "listen 443 ssl default_server;\n") || !strings.Contains(string(conf), "ssl_reject_handshake on;") || !strings.Contains(string(conf), "return 444;") || !ran(calls, "systemctl reload nginx") {
+		t.Fatalf("catch-all: %s; ran %q", conf, *calls)
+	}
+	// The file is not a vhost: syncing the sites leaves it alone. An admin who emptied it keeps it empty.
+	put(t, file, nil)
+	a.catchAllDone = false
+	a.syncNginx()
+	if got, err := os.ReadFile(file); err != nil || len(got) != 0 {
+		t.Errorf("the admin's file was touched: %q, %v", got, err)
+	}
+}

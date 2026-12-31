@@ -52,6 +52,8 @@ as "live", "not applied" or "waiting for the agent". Everything root writes
 (status, archive, backups) lives in `/var/lib/webnoobs-agent/`, which the
 panel user must not be able to write to.
 
+On its first run the agent installs `000-webnoobs-default.conf` next to the vhosts: a catch-all that refuses the TLS handshake (and, where Debian's own default site is gone, closes plain HTTP) for names this server does not host. Without it nginx answers `https://` for a site that has no HTTPS with the first HTTPS site in the folder, which is somebody else's. If the configuration already has a `default_server` for port 443, nginx refuses the file and the agent leaves things as they are (it says so in the log). To opt out, empty the file; the agent never rewrites one that exists.
+
 A job that fails is renamed to `*.json.failed` and logged, with the reason in `*.json.failed.reason` next to it (the panel shows both to admins on the dashboard); a vhost that fails
 is logged once and retried hourly (for example when DNS did not resolve yet
 for the certificate). Logs go to the journal: `journalctl -u webnoobs-agent`.

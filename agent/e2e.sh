@@ -136,6 +136,7 @@ check "catch-all spares the mailbox"                                      'grep 
 check "DKIM key and DNS record exist"                                     'openssl rsa -in /etc/webnoobs/mail/dkim/example.com.key -check -noout && grep -q "^v=DKIM1; k=rsa; p=MIIB" $S/dkim/example.com.txt'
 check "heartbeat lists nginx as active"                                   'grep -q "\"nginx\":\"active\"" $S/server.json'
 check "disk usage was measured"                                           'grep -q "\"example.com\":[1-9]" $S/usage.json'
+check "HTTPS for a name this server does not host reaches no site"          '[ -s /etc/nginx/sites-enabled/000-webnoobs-default.conf ] && ! curl -sk -o /dev/null --resolve nosuch.example:443:127.0.0.1 https://nosuch.example/'
 check "no job failed"                                                     '! ls $G/*/*.failed'
 
 # Backups need the clock past 03:00; skip those checks in the small hours.
