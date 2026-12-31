@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -229,7 +230,115 @@ func (a *Agent) publishLogs(now time.Time) {
 				log.Printf("logs: %v", err)
 			}
 		}
+		if err := countVisits(filepath.Join(a.NginxLogs, "wn-"+name+".access.log"), filepath.Join(dir, name+".stats.json")); err != nil {
+			log.Printf("stats: %v", err)
+		}
 	}
+}
+
+// siteStats is what the panel shows as a site's statistics, plus what the
+// agent needs to carry on counting where it stopped.
+type siteStats struct {
+	Offset  int64                `json:"offset"` // how far the access log has been read
+	Head    string               `json:"head"`   // hash of the log's first bytes: another one means the log was rotated
+	Days    map[string]*dayStats `json:"days"`
+	SeenDay string               `json:"seen_day"`
+	Seen    []string             `json:"seen"` // the day's visitors, hashed
+}
+
+type dayStats struct {
+	Hits     int64 `json:"hits"`
+	Bytes    int64 `json:"bytes"`
+	Visitors int64 `json:"visitors"`
+}
+
+var accessRe = regexp.MustCompile(`^(\S+) \S+ \S+ \[(\d{2}/[A-Z][a-z]{2}/\d{4}):[^\]]*\] "[^"]*" \d{3} (\d+)`)
+
+const maxSeen = 20000 // shortcut: a day's count of visitors stops here; use a sketch (HyperLogLog) if a site gets more
+
+// countVisits reads what is new in a site's access log (nginx's default
+// "combined" format) and adds it to the per-day totals, keeping 30 days.
+// shortcut: the lines written between the last read and a log rotation (under a minute) are not counted.
+func countVisits(logFile, statsFile string) error {
+	var s siteStats
+	if raw, err := os.ReadFile(statsFile); err == nil {
+		json.Unmarshal(raw, &s)
+	}
+	if s.Days == nil {
+		s.Days = map[string]*dayStats{}
+	}
+	f, err := os.Open(logFile)
+	if err != nil {
+		return nil // no visit yet
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		return nil
+	}
+	first := make([]byte, 64)
+	n, _ := io.ReadFull(f, first)
+	sum := sha256.Sum256(first[:n])
+	if head := hex.EncodeToString(sum[:8]); st.Size() < s.Offset || s.Offset > 0 && n == 64 && head != s.Head {
+		s.Offset, s.Head = 0, head
+	} else if n == 64 {
+		s.Head = head
+	}
+	if st.Size() == s.Offset {
+		return nil
+	}
+	if _, err := f.Seek(s.Offset, io.SeekStart); err != nil {
+		return err
+	}
+	data, err := io.ReadAll(io.LimitReader(f, 32<<20)) // the rest follows on the next pass
+	if err != nil {
+		return err
+	}
+	end := bytes.LastIndexByte(data, '\n') + 1 // a half-written last line waits for the next pass
+	if end == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(s.Seen))
+	for _, h := range s.Seen {
+		seen[h] = true
+	}
+	for _, line := range bytes.Split(data[:end], []byte("\n")) {
+		m := accessRe.FindSubmatch(line)
+		if m == nil {
+			continue
+		}
+		when, err := time.Parse("02/Jan/2006", string(m[2]))
+		if err != nil {
+			continue
+		}
+		day := when.Format("2006-01-02")
+		if day != s.SeenDay {
+			s.SeenDay, seen = day, map[string]bool{}
+		}
+		d := s.Days[day]
+		if d == nil {
+			d = &dayStats{}
+			s.Days[day] = d
+		}
+		size, _ := strconv.ParseInt(string(m[3]), 10, 64)
+		d.Hits++
+		d.Bytes += size
+		// Hashed with the day, so the file does not hold addresses and a visitor cannot be followed across days.
+		sum := sha256.Sum256(append([]byte(day+" "), m[1]...))
+		if h := hex.EncodeToString(sum[:6]); !seen[h] && len(seen) < maxSeen {
+			seen[h] = true
+			d.Visitors++
+		}
+	}
+	s.Offset += int64(end)
+	s.Seen = slices.Sorted(maps.Keys(seen))
+	days := slices.Sorted(maps.Keys(s.Days))
+	for len(days) > 30 {
+		delete(s.Days, days[0])
+		days = days[1:]
+	}
+	out, _ := json.Marshal(s)
+	return writeAtomic(statsFile, out, 0o644)
 }
 
 // ---- validation -----------------------------------------------------------
@@ -984,7 +1093,9 @@ func (a *Agent) removed() {
 		a.retireBackups(name, name+".json")
 		os.Remove(filepath.Join(a.StatusDir, "logs", name+".access.log"))
 		os.Remove(filepath.Join(a.StatusDir, "logs", name+".error.log"))
+		os.Remove(filepath.Join(a.StatusDir, "logs", name+".stats.json"))
 		os.RemoveAll(filepath.Join(a.ProtectDir, name))
+		os.Remove(filepath.Join(a.StatusDir, "apps", name+".json"))
 		run("", "userdel", siteUser(name)) // fails if the site never had an account; nothing to do then
 		os.Remove(m)
 		delete(a.bad, m)

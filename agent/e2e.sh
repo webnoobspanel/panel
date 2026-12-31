@@ -216,7 +216,7 @@ if [ -f /panel ]; then
   WPJ=$(api POST /domains/$BID/wordpress '{"title":"Panel Blog","admin_user":"editor","admin_email":"editor@example.org"}'); agent
   check "panel: WordPress installed from the panel shows as installed"      '[ "$(api GET /domains/$BID | jq -r .data.app.state)" = installed ] && page blog.example.net | grep -q "Panel Blog"'
   check "panel: the WordPress admin password it showed signs in"            'curl -s -o /dev/null -D - -H "Host: blog.example.net" --data-urlencode "log=editor" --data-urlencode "pwd=$(echo "$WPJ" | jq -r .data.admin_password)" http://127.0.0.1/wp-login.php | grep -qi "^location: http://blog.example.net/wp-admin/"'
-  check "panel: a second install into the same site is refused"             '[ "$(api POST /domains/$BID/wordpress "{\"title\":\"x\",\"admin_user\":\"editor\",\"admin_email\":\"editor@example.org\"}" | jq -r .error.status)" = 422 ]'
+  check "panel: a second install into the same site is refused"             '[ "$(api POST /domains/$BID/wordpress "{\"title\":\"x\",\"admin_user\":\"editor\",\"admin_email\":\"editor@example.org\"}" | jq -r .error.status)" = 422 ] && [ -z "$(ls $G/apps)" ]'
   api DELETE /domains/$ID >/dev/null; agent
   check "panel: a deleted site is archived and no longer served"            '[ ! -e $V/$D ] && ls /var/lib/webnoobs-agent/archive/$D-*.tar.gz && [ "$(page $D)" != "from-panel $W" ]'
   check "panel: no failed job"                                              '! ls $G/*/*.failed'

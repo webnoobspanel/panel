@@ -10,11 +10,13 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"math/big"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1094,5 +1096,51 @@ func TestInstallWordPress(t *testing.T) {
 	}
 	if f := job("3.json", good); !exists(f+".failed") || strings.Count(strings.Join(*calls, "\n"), "tar -xzf") != 1 {
 		t.Errorf("unpacked a download with the wrong checksum; ran %q", *calls)
+	}
+}
+
+func TestCountVisits(t *testing.T) {
+	dir := t.TempDir()
+	logFile, statsFile := filepath.Join(dir, "access.log"), filepath.Join(dir, "stats.json")
+	line := func(ip, day string, bytes int) string {
+		return ip + ` - - [` + day + `:10:00:00 +0000] "GET /a%20b HTTP/1.1" 200 ` + strconv.Itoa(bytes) + ` "-" "Mozilla/5.0 (X11; Linux)"` + "\n"
+	}
+	read := func() siteStats {
+		var s siteStats
+		raw, _ := os.ReadFile(statsFile)
+		json.Unmarshal(raw, &s)
+		return s
+	}
+	if err := countVisits(logFile, statsFile); err != nil || exists(statsFile) {
+		t.Fatalf("a site without a log has no statistics: %v", err)
+	}
+	first := line("203.0.113.9", "30/Dec/2026", 100) + line("203.0.113.9", "30/Dec/2026", 50) + line("2001:db8::7", "30/Dec/2026", 1) + "garbage that is not a log line\n"
+	put(t, logFile, []byte(first+"203.0.113.50 - - [30/Dec/2026:10:00")) // the last line is still being written
+	countVisits(logFile, statsFile)
+	if d := read().Days["2026-12-30"]; d == nil || *d != (dayStats{Hits: 3, Bytes: 151, Visitors: 2}) {
+		t.Fatalf("first pass: %+v", d)
+	}
+	raw, _ := os.ReadFile(statsFile)
+	if strings.Contains(string(raw), "203.0.113") {
+		t.Error("the statistics file holds visitors' addresses")
+	}
+	// Only what is new is counted; yesterday's visitor counts again today.
+	put(t, logFile, []byte(first+line("203.0.113.50", "30/Dec/2026", 9)+line("203.0.113.9", "31/Dec/2026", 1000)))
+	countVisits(logFile, statsFile)
+	countVisits(logFile, statsFile)
+	s := read()
+	if *s.Days["2026-12-30"] != (dayStats{Hits: 4, Bytes: 160, Visitors: 3}) || *s.Days["2026-12-31"] != (dayStats{Hits: 1, Bytes: 1000, Visitors: 1}) {
+		t.Fatalf("second pass: %+v %+v", s.Days["2026-12-30"], s.Days["2026-12-31"])
+	}
+	// The log was rotated: start again at its top. Only 30 days are kept.
+	rotated := ""
+	for d := 1; d <= 31; d++ {
+		rotated += line("198.51.100.1", fmt.Sprintf("%02d/Jan/2027", d), 1)
+	}
+	put(t, logFile, []byte(rotated))
+	countVisits(logFile, statsFile)
+	s = read()
+	if len(s.Days) != 30 || s.Days["2026-12-30"] != nil || s.Days["2027-01-31"] == nil || s.Days["2027-01-31"].Hits != 1 {
+		t.Fatalf("after rotation: %d days", len(s.Days))
 	}
 }

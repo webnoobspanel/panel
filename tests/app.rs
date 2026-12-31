@@ -959,12 +959,19 @@ fn wordpress_install_creates_the_database_and_hands_the_agent_sealed_logins() {
     std::fs::write(site.dir.join("status/apps/alice-shop.com.json"), r#"{"app":"wordpress","state":"installed"}"#).unwrap();
     assert!(alice.get(&format!("/domains/{id}")).text.contains(">installed<"));
 
+    // After a failed install the next try reuses the database with a new password.
+    let again = alice.post(&url, &[("title", "Second try"), ("admin_user", "boss"), ("admin_email", "boss@example.org")]);
+    assert_eq!(again.status, 200);
+    assert_eq!(site.count("SELECT COUNT(*) FROM databases"), 1);
+    assert!(site.generated("databases")[1].1.contains(r#""action":"password""#));
+    assert_eq!(site.generated("apps").len(), 2);
+
     // A site with files of its own is not overwritten, and nobody installs into someone else's site.
     std::fs::write(site.dir.join("vhosts/alice-shop.com/httpdocs/shop.php"), "<?php").unwrap();
     alice.post(&url, &[("title", "Again"), ("admin_user", "boss"), ("admin_email", "boss@example.org")]);
     let mut mallory = site.login("mallory");
     mallory.get("/dashboard");
     mallory.post(&url, &[("title", "Mine"), ("admin_user", "mallory"), ("admin_email", "m@example.org")]);
-    assert_eq!(site.generated("apps").len(), 1);
+    assert_eq!(site.generated("apps").len(), 2);
     assert_eq!(site.count("SELECT COUNT(*) FROM databases"), 1);
 }
