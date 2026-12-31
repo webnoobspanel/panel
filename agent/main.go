@@ -1666,7 +1666,7 @@ func (a *Agent) dumpNow(db string) error {
 // about to change the site. Today's nightly one, if there is one, is replaced
 // only once the new archive is complete.
 func (a *Agent) backupJob(raw []byte) error {
-	var job struct{ Domain, Database string }
+	var job struct{ Domain, Database, Day string }
 	if err := json.Unmarshal(raw, &job); err != nil {
 		return err
 	}
@@ -1680,11 +1680,23 @@ func (a *Agent) backupJob(raw []byte) error {
 		return errors.New("no such site")
 	}
 	dir := filepath.Join(a.BackupDir, job.Domain)
+	if job.Day != "" {
+		// A copy for the customer to fetch over SFTP: <site>/backups/<domain>-<day>.tar.gz.
+		archive := filepath.Join(dir, job.Day+".tar.gz")
+		if !dayRe.MatchString(job.Day) || !exists(archive) {
+			return errors.New("no such backup")
+		}
+		// Root only opens the archive; the site's account writes the copy. Whatever
+		// the customer put at "backups" (a link, say) leads nowhere they could not write anyway.
+		_, err := run("", "sh", "-c", `exec runuser -u "$1" -- sh -c 'umask 077; mkdir -p "$1/backups" && cat > "$1/backups/$2.part" && mv "$1/backups/$2.part" "$1/backups/$2"' sh "$2" "$3" < "$4"`,
+			"sh", siteUser(job.Domain), a.Vhosts+"/"+job.Domain, job.Domain+"-"+job.Day+".tar.gz", archive)
+		return err
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	part := filepath.Join(dir, "now.part")
-	if _, err := run("", "tar", "--acls", "-czf", part, "-C", a.Vhosts, "--", job.Domain); err != nil {
+	if _, err := run("", "tar", "--acls", "--anchored", "--exclude="+job.Domain+"/backups", "-czf", part, "-C", a.Vhosts, "--", job.Domain); err != nil {
 		os.Remove(part)
 		return err
 	}
@@ -1727,7 +1739,8 @@ func (a *Agent) backup(now time.Time) {
 		if name := strings.TrimSuffix(filepath.Base(f), ".conf"); validHostname(name) {
 			dir := filepath.Join(a.BackupDir, name)
 			// --acls: the panel and nginx reach a site through ACLs, a restore must bring them back.
-			one(dir, []string{"tar", "--acls", "-czf", filepath.Join(dir, day+".tar.gz"), "-C", a.Vhosts, "--", name})
+			// The copies of backups a customer asked for (<site>/backups) are not backed up again.
+			one(dir, []string{"tar", "--acls", "--anchored", "--exclude=" + name + "/backups", "-czf", filepath.Join(dir, day+".tar.gz"), "-C", a.Vhosts, "--", name})
 			a.publishBackups(name)
 		}
 	}

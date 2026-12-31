@@ -21,7 +21,8 @@ pub fn register(r: &mut Routes) {
                         let confirm = format!("Replace all files of {} with the backup of {}? Files changed since then are lost.", domain.name, day);
                         post_button(rq, &format!("/domains/{}/backups/restore", domain.id), "Restore", Btn { cls: "danger", fields: &[("day", day.as_str())], confirm: &confirm })
                     });
-                    html!(r#"<tr><td class="mono strong">{}</td><td class="right">{}</td></tr>"#, day, restore)
+                    let copy = (!locked).then(|| post_button(rq, &format!("/domains/{}/backups/copy", domain.id), "Copy to site folder", Btn { cls: "secondary", fields: &[("day", day.as_str())], ..Btn::default() }));
+                    html!(r#"<tr><td class="mono strong">{}</td><td class="right">{} {}</td></tr>"#, day, copy, restore)
                 })
                 .collect();
             html!(
@@ -39,7 +40,7 @@ pub fn register(r: &mut Routes) {
       {}
       <section class="card">
         <div class="card-head"><h2>Backups</h2>{}</div>
-        <p class="muted">The server keeps a copy of this site’s files from each of the last nights. Restoring puts the files back; databases and mail are not changed. A backup made now becomes today’s.</p>
+        <p class="muted">The server keeps a copy of this site’s files from each of the last nights. Restoring puts the files back; databases and mail are not changed. A backup made now becomes today’s. To download a backup, copy it to the site folder: it appears in the folder <span class="mono" translate="no">backups</span> next to <span class="mono" translate="no">httpdocs</span>, where SFTP reaches it and the web does not.</p>
         {}
       </section>"#,
             domain_head(&domain, "backups", user),
@@ -47,6 +48,12 @@ pub fn register(r: &mut Routes) {
             table
         );
         rq.page(&format!("Backups · {}", domain.name), "domains", body)
+    });
+
+    post(r, "/domains/:id/backups/copy", |rq| {
+        let domain = backups::copy(rq.cx, &rq.actor(), rq.id("id"), &rq.f("day"))?;
+        rq.set_flash("ok", "Copy requested. Within a few minutes it is in the folder backups of the site; fetch it with SFTP and delete it there afterwards.")?;
+        Ok(Resp::redirect(&format!("/domains/{}/backups", domain.id)))
     });
 
     post(r, "/domains/:id/backups/now", |rq| {

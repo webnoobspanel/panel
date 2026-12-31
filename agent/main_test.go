@@ -514,7 +514,7 @@ func TestBackup(t *testing.T) {
 	}
 	a.backup(at(4))
 	for _, want := range []string{
-		"tar --acls -czf " + filepath.Join(site, "2026-01-04.tar.gz") + " -C /var/www/vhosts -- example.com",
+		"tar --acls --anchored --exclude=example.com/backups -czf " + filepath.Join(site, "2026-01-04.tar.gz") + " -C /var/www/vhosts -- example.com",
 		"mysqldump --single-transaction --all-databases --result-file=" + filepath.Join(a.BackupDir, "databases", "2026-01-04.sql"),
 		"gzip -f " + filepath.Join(a.BackupDir, "databases", "2026-01-04.sql"),
 		"mysqldump --single-transaction --result-file=" + filepath.Join(a.BackupDir, "databases", "alice_shop", "2026-01-04.sql") + " -- alice_shop",
@@ -1361,7 +1361,7 @@ func TestBackupNow(t *testing.T) {
 	}
 	delete(fail, "tar")
 	put(t, filepath.Join(site, "now.part"), []byte("fresh")) // what the faked tar would have written
-	if f := job("example.com"); exists(f) || exists(f+".failed") || !ran(calls, "tar --acls -czf "+filepath.Join(site, "now.part")+" -C /var/www/vhosts -- example.com") {
+	if f := job("example.com"); exists(f) || exists(f+".failed") || !ran(calls, "tar --acls --anchored --exclude=example.com/backups -czf "+filepath.Join(site, "now.part")+" -C /var/www/vhosts -- example.com") {
 		t.Fatalf("ran %q", *calls)
 	}
 	if got, _ := os.ReadFile(today); string(got) != "fresh" {
@@ -1456,5 +1456,36 @@ func TestAutoreply(t *testing.T) {
 	job(map[string]any{"action": "delete", "address": "bob@example.com"})
 	if exists(script) {
 		t.Error("a deleted mailbox kept its reply")
+	}
+}
+
+func TestBackupCopy(t *testing.T) {
+	a, calls := setup(t, nil)
+	a.bad = map[string]string{}
+	a.BackupDir = filepath.Join(t.TempDir(), "backups")
+	put(t, filepath.Join(a.Generated, "nginx", "example.com.conf"), golden(t, "plain.conf"))
+	archive := filepath.Join(a.BackupDir, "example.com", "2026-01-04.tar.gz")
+	put(t, archive, []byte("x"))
+	job := func(body string) string {
+		f := filepath.Join(a.Generated, "backup", "1.json")
+		os.Remove(f + ".failed")
+		put(t, f, []byte(body))
+		a.jobs("backup", a.backupJob)
+		return f
+	}
+	// Only a backup that exists, and no day that is a path.
+	for _, bad := range []string{`{"domain":"example.com","day":"2026-01-05"}`, `{"domain":"example.com","day":"../other.com/2026-01-04"}`} {
+		if f := job(bad); !exists(f + ".failed") {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+	n := len(*calls)
+	if f := job(`{"domain":"example.com","day":"2026-01-04"}`); exists(f + ".failed") {
+		t.Fatal("refused")
+	}
+	// The site's own account writes the copy; root only hands it the archive.
+	got := strings.Join((*calls)[n:], "\n")
+	if !strings.Contains(got, `exec runuser -u "$1" -- sh -c`) || !strings.HasSuffix(got, " sh "+siteUser("example.com")+" /var/www/vhosts/example.com example.com-2026-01-04.tar.gz "+archive) {
+		t.Errorf("ran %q", got)
 	}
 }

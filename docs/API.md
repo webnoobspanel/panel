@@ -83,6 +83,7 @@ Email the customer the temporary password (they must change it at first sign-in)
 | POST | `/databases/:id/backups` | Dump the database now; it becomes today's backup of it (one request at a time per database) |
 | POST | `/domains/:id/backups` | Make a backup of the site's files now; it becomes today's (one request at a time per site) |
 | PUT | `/domains/:id/mailboxes/:boxId/autoreply` | Automatic reply (out of office): `subject`, `text`; an empty `text` turns it off. Needs Dovecot's Sieve plugin on the server |
+| POST | `/domains/:id/backups/copy` | `day`. Puts a copy of that backup into the site's folder `backups` (next to `httpdocs`, not on the web) as `<domain>-<day>.tar.gz`, to fetch with SFTP |
 | GET | `/domains/:id/stats` | Per day for the last 30 days, newest first: `day`, `visitors` (one address per day), `hits`, `bytes` |
 | GET | `/domains/:id/logs` | `access`, `error`: the end of the site's nginx logs |
 | GET | `/domains/:id/backups` | Days a nightly backup of the site's files exists for |

@@ -253,6 +253,14 @@ if [ -f /panel ]; then
   check "panel: a deleted site is archived and no longer served"            '[ ! -e $V/$D ] && ls /var/lib/webnoobs-agent/archive/$D-*.tar.gz && [ "$(page $D)" != "from-panel $W" ]'
   api POST /domains/$BID/backups >/dev/null; agent
   check "panel: a backup asked for now is listed and holds the site's files"   '[ "$(api GET /domains/$BID/backups | jq -r ".data[0]")" = "$(date +%F)" ] && tar -tzf /var/lib/webnoobs-agent/backups/blog.example.net/$(date +%F).tar.gz | grep -q "httpdocs/wp-config.php" && [ ! -e /var/lib/webnoobs-agent/backups/blog.example.net/now.part ]'
+  ln -s /etc $V/blog.example.net/backups; chown -h $(stat -c %U $V/blog.example.net/httpdocs) $V/blog.example.net/backups
+  api POST /domains/$BID/backups/copy "{\"day\":\"$(date +%F)\"}" >/dev/null; agent
+  check "panel: a copy of a backup does not follow a link the customer planted" '[ -e $G/backup/*.failed ] && [ ! -e /etc/blog.example.net-$(date +%F).tar.gz ]'
+  rm -f $G/backup/*.failed $V/blog.example.net/backups
+  api POST /domains/$BID/backups/copy "{\"day\":\"$(date +%F)\"}" >/dev/null; agent
+  check "panel: a copy of a backup lands in the site folder, out of reach of other sites" 'f=$V/blog.example.net/backups/blog.example.net-$(date +%F).tar.gz; cmp -s $f $B/blog.example.net/$(date +%F).tar.gz && [ "$(stat -c %U $f)" = "$(stat -c %U $V/blog.example.net/httpdocs)" ] && ! su -s /bin/sh $U -c "cat $f" >/dev/null 2>&1'
+  api POST /domains/$BID/backups >/dev/null; agent
+  check "panel: the next backup leaves the copies out"                        '! tar -tzf $B/blog.example.net/$(date +%F).tar.gz | grep -q "^blog.example.net/backups/" && tar -tzf $B/blog.example.net/$(date +%F).tar.gz | grep -q "httpdocs/"'
   WPDB=$(api GET /databases | jq -r '.data[] | select(.name | test("_wp")) | .id'); api POST /databases/$WPDB/backups >/dev/null; agent
   check "panel: a database dump asked for now is listed and holds its tables" '[ "$(api GET /databases/$WPDB/backups | jq -r ".data[0]")" = "$(date +%F)" ] && zcat /var/lib/webnoobs-agent/backups/databases/*_wp*/$(date +%F).sql.gz | grep -q "CREATE TABLE \`wp_options\`"'
   OLDPID=$(cat /run/php/php8.4-fpm.pid); api POST /server/services/restart '{"service":"php8.4-fpm"}' >/dev/null; agent

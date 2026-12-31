@@ -71,6 +71,20 @@ pub fn now(cx: Cx, actor: &Actor, domain_id: i64) -> Res<Domain> {
     Ok(domain)
 }
 
+/// Asks the agent to put a copy of that day's backup into the site's folder "backups" (next to httpdocs, not on the web).
+pub fn copy(cx: Cx, actor: &Actor, domain_id: i64, day: &str) -> Res<Domain> {
+    let domain = writable_domain_for(cx, &actor.user, domain_id)?;
+    if !list(cx, actor, domain_id)?.1.iter().any(|d| d == day) {
+        return http(404, "There is no backup for that day.");
+    }
+    if waiting(cx, &domain.name) {
+        return invalid("The server is still working on a backup of this site. Try again in a moment.");
+    }
+    crate::provision::write_backup_copy_job(cx, &domain.name, day)?;
+    audit(cx, actor, "backup.copy", Some(&format!("{} {day}", domain.name)))?;
+    Ok(domain)
+}
+
 /// Asks the agent to replace the site's files with those of that day. Databases and mail stay as they are.
 pub fn restore(cx: Cx, actor: &Actor, domain_id: i64, day: &str) -> Res<Domain> {
     let domain = writable_domain_for(cx, &actor.user, domain_id)?;

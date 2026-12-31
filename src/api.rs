@@ -252,6 +252,11 @@ pub fn routes() -> Router<ApiRoute> {
         backups::now(c.cx, c.actor, c.id("id"))?;
         ok(json!({ "queued": true }))
     });
+    def!("POST", "/domains/:id/backups/copy", "Put a copy of a backup into the site's folder backups (next to httpdocs), to fetch it with SFTP. Body: day (YYYY-MM-DD).", false, |c| {
+        let day = v::s(c.body.get("day"));
+        let domain = backups::copy(c.cx, c.actor, c.id("id"), &day)?;
+        ok(json!({ "domain": domain.name, "day": day, "file": format!("backups/{}-{day}.tar.gz", domain.name), "state": "requested" }))
+    });
     def!("POST", "/domains/:id/backups/restore", "Put the site's files back from a backup. Body: day (YYYY-MM-DD).", false, |c| {
         let day = v::s(c.body.get("day"));
         let domain = backups::restore(c.cx, c.actor, c.id("id"), &day)?;

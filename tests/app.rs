@@ -1209,3 +1209,24 @@ fn a_mailbox_can_answer_by_itself_while_its_owner_is_away() {
     assert_eq!(site.text("SELECT autoreply_subject || autoreply_text FROM mailboxes"), "");
     assert!(site.generated("mail").last().unwrap().1.contains(r#""text":"""#));
 }
+
+#[test]
+fn a_backup_can_be_copied_into_the_site_folder_to_fetch_it() {
+    let site = site();
+    let id = with_alice_domain(&site);
+    let mut alice = site.login("alice");
+    let url = format!("/domains/{id}/backups/copy");
+    fs::create_dir_all(site.dir.join("status/backups")).unwrap();
+    fs::write(site.dir.join("status/backups/alice-shop.com.json"), r#"["2026-12-30"]"#).unwrap();
+    assert!(alice.get(&format!("/domains/{id}/backups")).text.contains("Copy to site folder"));
+    // Only a day there is a backup for, and only the owner.
+    alice.post(&url, &[("day", "2026-12-29")]);
+    alice.post(&url, &[("day", "../../etc")]);
+    site.login("mallory").post(&url, &[("day", "2026-12-30")]);
+    assert!(site.generated("backup").is_empty());
+    alice.post(&url, &[("day", "2026-12-30")]);
+    alice.post(&url, &[("day", "2026-12-30")]); // one at a time
+    let jobs = site.generated("backup");
+    assert_eq!(jobs.len(), 1);
+    assert!(jobs[0].1.contains(r#""domain":"alice-shop.com""#) && jobs[0].1.contains(r#""day":"2026-12-30""#), "{}", jobs[0].1);
+}
