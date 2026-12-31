@@ -369,13 +369,13 @@ pub fn write_service_job(cx: Cx, service: &str) -> Res<()> {
     write_job(cx, "services", &format!("restart-{service}"), json!({ "action": "restart", "service": service, "at": iso(now()) }))
 }
 
-/// Install the customer's own certificate (chain, private key), or with None go back to Let's Encrypt.
 /// Unpack an archive that lies in the site (path from the web root) into its folder.
 pub fn write_extract_job(cx: Cx, domain: &str, path: &str) -> Res<()> {
     let name = hostname(domain)?;
     write_job(cx, "extract", &format!("extract-{name}"), json!({ "domain": name, "path": path, "at": iso(now()) }))
 }
 
+/// Install the customer's own certificate (chain, private key), or with None go back to Let's Encrypt.
 pub fn write_cert_job(cx: Cx, domain: &str, pair: Option<(&str, &str)>) -> Res<()> {
     let name = hostname(domain)?;
     let action = if pair.is_some() { "set" } else { "delete" };

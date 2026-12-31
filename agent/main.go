@@ -207,7 +207,6 @@ func (a *Agent) serviceNames() []string {
 	return names
 }
 
-// serviceJob restarts one of those services for an admin.
 // extractJob unpacks an archive the customer uploaded, into the folder it lies in.
 // It runs as the site's own account, so an archive reaches nothing the site's
 // PHP could not reach either. Files that exist are kept.
@@ -240,6 +239,7 @@ func (a *Agent) extractJob(raw []byte) error {
 	return err
 }
 
+// serviceJob restarts one of those services for an admin.
 func (a *Agent) serviceJob(raw []byte) error {
 	var job struct{ Action, Service string }
 	if err := json.Unmarshal(raw, &job); err != nil {
