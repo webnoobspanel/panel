@@ -776,6 +776,18 @@ fn admins_see_whether_the_agent_is_alive_and_which_services_run() {
     assert!(page.contains("7 system updates are waiting.") && page.contains("The server needs a restart"), "{page}");
     assert!(!site.login("alice").get("/").text.contains("system updates"));
 
+    // A change the agent gave up on shows up with its reason, for the admin only, until cleared.
+    fs::create_dir_all(site.dir.join("generated/mail")).unwrap();
+    fs::write(site.dir.join("generated/mail/1798700000000-000007-autoreply-hello@alice-shop.com.json.failed"), r#"{"password":"v1.sealed"}"#).unwrap();
+    fs::write(site.dir.join("generated/mail/1798700000000-000007-autoreply-hello@alice-shop.com.json.failed.reason"), "chown: <b>no</b> such user").unwrap();
+    let page = root.get("/").text;
+    assert!(page.contains("could not apply 1 changes") && page.contains("mail · autoreply-hello@alice-shop.com") && page.contains("chown: &lt;b&gt;no&lt;/b&gt; such user") && !page.contains("v1.sealed"), "{page}");
+    assert!(!site.login("alice").get("/").text.contains("could not apply"));
+    site.login("alice").post("/jobs/failed/clear", &[]);
+    assert!(site.dir.join("generated/mail/1798700000000-000007-autoreply-hello@alice-shop.com.json.failed").exists());
+    root.post("/jobs/failed/clear", &[]);
+    assert!(!root.get("/").text.contains("could not apply") && fs::read_dir(site.dir.join("generated/mail")).unwrap().count() == 0);
+
     // An admin can restart a service the agent reported, and nothing else.
     root.post("/services/restart", &[("service", "postfix")]);
     root.post("/services/restart", &[("service", "sshd; reboot")]);

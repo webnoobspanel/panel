@@ -63,6 +63,21 @@ pub fn register(r: &mut Routes) {
                 reboot.then(|| html!("<strong>The server needs a restart</strong> to finish an update."))
             )
         });
+        let failed = if user.is_admin { crate::services::failed_jobs(&cx.app.cfg) } else { vec![] };
+        let failed_notice = (!failed.is_empty()).then(|| {
+            let lines: Vec<Html> = failed
+                .iter()
+                .map(|j| html!(r#"<li><span class="mono" translate="no">{} · {}</span>{}{}</li>"#, j.kind, j.label, (j.at > 0).then(|| html!(" · {}", crate::sys::format_date(j.at))), (!j.reason.is_empty()).then(|| html!(r#": <span translate="no">{}</span>"#, j.reason))))
+                .collect();
+            html!(
+                r#"<div class="notice"><div><strong>The server could not apply {} changes.</strong> They are not retried: fix the cause and make the change again.
+        <ul>{}</ul>
+        <form method="post" action="/jobs/failed/clear">{}<button class="button small secondary" type="submit">Clear this list</button></form></div></div>"#,
+                failed.len().to_string(),
+                lines,
+                crate::views::csrf_field(rq)
+            )
+        });
         if user.is_admin {
             let health = crate::services::agent_health(&cx.app.cfg);
             match &health {
@@ -149,6 +164,7 @@ pub fn register(r: &mut Routes) {
       {}
       {}
       {}
+      {}
 
       <section class="stats">
         {}
@@ -181,6 +197,7 @@ pub fn register(r: &mut Routes) {
             two_factor_notice,
             agent_notice,
             updates_notice,
+            failed_notice,
             stats,
             domain_list,
             receipt(Receipt {
@@ -197,6 +214,12 @@ pub fn register(r: &mut Routes) {
             activity_table(&log, user.is_admin)
         );
         rq.page("Dashboard", "dashboard", body)
+    });
+
+    post(r, "/jobs/failed/clear", |rq| {
+        crate::services::clear_failed_jobs(rq.cx, &rq.actor())?;
+        rq.set_flash("ok", "List cleared.")?;
+        Ok(crate::http::Resp::redirect("/"))
     });
 
     post(r, "/services/restart", |rq| {

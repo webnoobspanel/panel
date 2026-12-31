@@ -1073,6 +1073,12 @@ func (a *Agent) jobs(kind string, handle func(raw []byte) error) {
 		if err != nil {
 			log.Printf("%s: %s failed: %v", kind, filepath.Base(f), err)
 			os.Rename(f, f+".failed")
+			// Why, for the admin's dashboard in the panel. The log has the same line.
+			reason := err.Error()
+			if len(reason) > 500 {
+				reason = reason[:500]
+			}
+			os.WriteFile(f+".failed.reason", []byte(strings.ToValidUTF8(reason, "?")), 0o644)
 			continue
 		}
 		os.Remove(f)

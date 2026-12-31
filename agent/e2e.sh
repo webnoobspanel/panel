@@ -223,7 +223,8 @@ if [ -f /panel ]; then
   served() { echo | openssl s_client -connect 127.0.0.1:443 -servername $D 2>/dev/null | openssl x509 -noout -issuer; }
   api POST /domains/$ID/certificate "$(owncert other.example Wrong-CA)" >/dev/null; agent
   check "panel: a certificate for another name is refused and says why"     'api GET /domains/$ID/certificate | jq -r .data.error | grep -q "not for $D" && ! served | grep -q Wrong-CA && ls $G/certs/*.failed'
-  rm -f $G/certs/*.failed   # the refusal above is meant to fail
+  check "panel: the admin sees the failed job and why"                       'api GET /server | jq -e ".data.failed_jobs | length == 1 and .[0].kind == \"certs\" and (.[0].reason | length > 5)"'
+  rm -f $G/certs/*.failed*   # the refusal above is meant to fail
   api POST /domains/$ID/certificate "$(owncert $D Own-CA)" >/dev/null; agent
   check "panel: the customer's own certificate is served"                   'served | grep -q Own-CA && [ "$(api GET /domains/$ID/certificate | jq -r .data.installed)" = true ] && [ ! -e /etc/letsencrypt/renewal/$D.conf ] && [ "$(stat -c %a /etc/letsencrypt/live/$D/privkey.pem)" = 600 ]'
   api DELETE /domains/$ID/certificate >/dev/null; agent
@@ -260,7 +261,7 @@ if [ -f /panel ]; then
   ln -s /etc $V/blog.example.net/backups; chown -h $(stat -c %U $V/blog.example.net/httpdocs) $V/blog.example.net/backups
   api POST /domains/$BID/backups/copy "{\"day\":\"$(date +%F)\"}" >/dev/null; agent
   check "panel: a copy of a backup does not follow a link the customer planted" '[ -e $G/backup/*.failed ] && [ ! -e /etc/blog.example.net-$(date +%F).tar.gz ]'
-  rm -f $G/backup/*.failed $V/blog.example.net/backups
+  rm -f $G/backup/*.failed* $V/blog.example.net/backups
   api POST /domains/$BID/backups/copy "{\"day\":\"$(date +%F)\"}" >/dev/null; agent
   check "panel: a copy of a backup lands in the site folder, out of reach of other sites" 'f=$V/blog.example.net/backups/blog.example.net-$(date +%F).tar.gz; cmp -s $f $B/blog.example.net/$(date +%F).tar.gz && [ "$(stat -c %U $f)" = "$(stat -c %U $V/blog.example.net/httpdocs)" ] && ! su -s /bin/sh $U -c "cat $f" >/dev/null 2>&1'
   api POST /domains/$BID/backups >/dev/null; agent

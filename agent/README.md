@@ -52,7 +52,7 @@ as "live", "not applied" or "waiting for the agent". Everything root writes
 (status, archive, backups) lives in `/var/lib/webnoobs-agent/`, which the
 panel user must not be able to write to.
 
-A job that fails is renamed to `*.json.failed` and logged; a vhost that fails
+A job that fails is renamed to `*.json.failed` and logged, with the reason in `*.json.failed.reason` next to it (the panel shows both to admins on the dashboard); a vhost that fails
 is logged once and retried hourly (for example when DNS did not resolve yet
 for the certificate). Logs go to the journal: `journalctl -u webnoobs-agent`.
 

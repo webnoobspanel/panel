@@ -99,6 +99,7 @@ pub fn routes() -> Router<ApiRoute> {
             "memory": { "total": memory.map(|m| m.0), "free": memory.map(|m| m.1) },
             "panel": env!("CARGO_PKG_VERSION"),
             "agent": crate::services::agent_health(&c.cx.app.cfg).map(|(at, services)| json!({ "seen_at": sys::iso(at), "services": services.into_iter().collect::<std::collections::BTreeMap<_, _>>() })),
+            "failed_jobs": crate::services::failed_jobs(&c.cx.app.cfg).iter().map(|j| json!({ "kind": j.kind, "job": j.label, "at": (j.at > 0).then(|| crate::sys::iso(j.at)), "reason": j.reason })).collect::<Vec<_>>(),
             "updates": crate::services::server_updates(&c.cx.app.cfg).map(|(n, reboot)| json!({ "waiting": n, "reboot_required": reboot })),
             "schema_version": db::schema_version(),
             "php_versions": PHP_VERSIONS,
@@ -107,6 +108,7 @@ pub fn routes() -> Router<ApiRoute> {
 
     // ---- users (admin) ----
     def!("GET", "/users", "List all users.", true, |c| ok(users::list(c.cx, c.actor)?.iter().map(users::serialize).collect()));
+    def!("DELETE", "/server/failed-jobs", "Clear the list of changes the server could not apply (GET /server, failed_jobs). Nothing is retried.", true, |c| ok(json!({ "cleared": crate::services::clear_failed_jobs(c.cx, c.actor)? })));
     def!("POST", "/server/services/restart", "Restart a service. Body: service (a name from GET /server, agent.services). nginx is only restarted when its configuration is sound.", true, |c| {
         let service = crate::services::restart_service(c.cx, c.actor, &v::s(c.body.get("service")))?;
         ok(json!({ "queued": true, "service": service }))

@@ -26,6 +26,56 @@ pub fn server_updates(cfg: &crate::config::Config) -> Option<(u64, bool)> {
     Some((report["updates"].as_u64()?, report["reboot_required"].as_bool().unwrap_or(false)))
 }
 
+/// A change the agent could not apply: it set the job aside as <file>.failed and wrote down why.
+pub struct FailedJob {
+    pub kind: String,
+    /// What the job was for, from its file name: a domain, an address, a database.
+    pub label: String,
+    pub at: i64,
+    pub reason: String,
+}
+
+/// The jobs the agent gave up on, oldest first. File names only: a job's contents can hold sealed passwords.
+pub fn failed_jobs(cfg: &crate::config::Config) -> Vec<FailedJob> {
+    let mut jobs = vec![];
+    for kind in std::fs::read_dir(&cfg.generated_dir).into_iter().flatten().flatten() {
+        for file in std::fs::read_dir(kind.path()).into_iter().flatten().flatten() {
+            let name = file.file_name().to_string_lossy().into_owned();
+            let Some(stem) = name.strip_suffix(".json.failed") else { continue };
+            // <ms>-<seq>-<label>; files the panel keeps per domain (cron, forwards) have no such prefix.
+            let mut parts = stem.splitn(3, '-');
+            let (at, label) = match (parts.next().and_then(|ms| ms.parse::<i64>().ok()), parts.next(), parts.next()) {
+                (Some(ms), Some(_), Some(label)) => (ms, label.to_string()),
+                _ => (0, stem.to_string()),
+            };
+            let reason = std::fs::read_to_string(file.path().with_file_name(format!("{name}.reason"))).unwrap_or_default().chars().filter(|c| !c.is_control()).take(500).collect();
+            jobs.push(FailedJob { kind: kind.file_name().to_string_lossy().into_owned(), label, at, reason });
+        }
+    }
+    jobs.sort_by(|a, b| (a.at, &a.label).cmp(&(b.at, &b.label)));
+    jobs.truncate(50);
+    jobs
+}
+
+/// Clears the list of failed jobs, for admins: the files are deleted, nothing is retried.
+pub fn clear_failed_jobs(cx: Cx, actor: &Actor) -> Res<usize> {
+    if !actor.user.is_admin {
+        return crate::error::http(404, "Not found.");
+    }
+    let mut cleared = 0;
+    for kind in std::fs::read_dir(&cx.app.cfg.generated_dir).into_iter().flatten().flatten() {
+        for file in std::fs::read_dir(kind.path()).into_iter().flatten().flatten() {
+            let name = file.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".json.failed") || name.ends_with(".json.failed.reason") {
+                std::fs::remove_file(file.path())?;
+                cleared += name.ends_with(".failed") as usize;
+            }
+        }
+    }
+    audit(cx, actor, "jobs.failed.clear", Some(&cleared.to_string()))?;
+    Ok(cleared)
+}
+
 /// Restart a service, for admins. Only one the agent reported: that is the list it accepts.
 pub fn restart_service(cx: Cx, actor: &Actor, service: &str) -> Res<String> {
     if !actor.user.is_admin {

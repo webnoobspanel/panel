@@ -1484,6 +1484,10 @@ func TestBackupCopy(t *testing.T) {
 			t.Errorf("accepted %s", bad)
 		}
 	}
+	// A failed job says why, for the panel's dashboard.
+	if why, _ := os.ReadFile(filepath.Join(a.Generated, "backup", "1.json.failed.reason")); string(why) != "bad copy request" {
+		t.Errorf("reason: %q", why)
+	}
 	// A database's dump goes the same way, into the site it belongs to.
 	dump := filepath.Join(a.BackupDir, "databases", "alice_shop", "2026-01-04.sql.gz")
 	put(t, dump, []byte("x"))

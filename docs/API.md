@@ -89,7 +89,8 @@ Email the customer the temporary password (they must change it at first sign-in)
 | GET | `/domains/:id/logs` | `access`, `error`: the end of the site's nginx logs |
 | GET | `/domains/:id/backups` | Days a nightly backup of the site's files exists for |
 | POST | `/domains/:id/backups/restore` | `day` (`YYYY-MM-DD`). Files only; databases and mail stay |
-| GET | `/server` | admin. Uptime, load, memory, panel version, and `agent` (`seen_at`, `services`; `null` if it never reported). `updates` (`waiting` packages, `reboot_required`) as the agent last looked, hourly |
+| GET | `/server` | admin. Uptime, load, memory, panel version, and `agent` (`seen_at`, `services`; `null` if it never reported). `updates` (`waiting` packages, `reboot_required`) as the agent last looked, hourly. `failed_jobs`: changes the agent could not apply (`kind`, `job`, `at`, `reason`) |
+| DELETE | `/server/failed-jobs` | admin. Clears that list; nothing is retried |
 | POST | `/server/services/restart` | admin. `service`: a name from `GET /server` (`agent.services`). nginx is only restarted when its configuration is sound |
 | GET, POST | `/users` | admin. POST: `username`, `email`, `role?`, `max_domains?`, `max_mailboxes?`, `max_databases?`, `disk_mb?`, `password?` |
 | GET, PATCH, DELETE | `/users/:id` | admin. PATCH: `email` and the plan: `max_domains`, `max_mailboxes`, `max_databases`, `disk_mb` (web space of all sites together in MB, 0 = no limit; the panel then refuses uploads, new files and new sites) |
