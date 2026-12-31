@@ -975,3 +975,19 @@ fn wordpress_install_creates_the_database_and_hands_the_agent_sealed_logins() {
     assert_eq!(site.generated("apps").len(), 2);
     assert_eq!(site.count("SELECT COUNT(*) FROM databases"), 1);
 }
+
+#[test]
+fn the_logs_page_shows_the_visitors_the_agent_counted() {
+    let site = site();
+    let id = with_alice_domain(&site);
+    let mut alice = site.login("alice");
+    assert!(alice.get(&format!("/domains/{id}/logs")).text.contains("No visits counted yet."));
+    std::fs::create_dir_all(site.dir.join("status/logs")).unwrap();
+    std::fs::write(site.dir.join("status/logs/alice-shop.com.stats.json"), r#"{"offset":9,"days":{"2026-12-29":{"hits":7,"bytes":2048,"visitors":3},"2026-12-30":{"hits":41,"bytes":5,"visitors":12}},"seen":["ab12"]}"#).unwrap();
+    let page = alice.get(&format!("/domains/{id}/logs")).text;
+    let (newer, older) = (page.find("2026-12-30").unwrap(), page.find("2026-12-29").unwrap());
+    assert!(newer < older && page.contains(r#"<td class="mono">12</td><td class="mono">41</td>"#) && page.contains("2.0 KB") && !page.contains("ab12"), "{page}");
+    // Nobody reads another customer's numbers.
+    let mut mallory = site.login("mallory");
+    assert_eq!(mallory.get(&format!("/domains/{id}/logs")).status, 404);
+}

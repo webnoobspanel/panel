@@ -108,6 +108,27 @@ pub fn logs(cx: Cx, actor: &Actor, id: i64) -> Res<(Domain, String, String)> {
     Ok((domain, access, error))
 }
 
+/// One day of a site's statistics, as the agent counted it from the access log.
+pub struct DayStats {
+    pub day: String,
+    pub visitors: u64,
+    pub hits: u64,
+    pub bytes: u64,
+}
+
+/// Up to 30 days, newest first. Empty until the site had a visit.
+pub fn stats(cx: Cx, actor: &Actor, id: i64) -> Res<(Domain, Vec<DayStats>)> {
+    let domain = domain_for(cx, &actor.user, id)?;
+    let raw = std::fs::read_to_string(cx.app.cfg.status_dir.join("logs").join(format!("{}.stats.json", domain.name))).unwrap_or_default();
+    let report: Value = serde_json::from_str(&raw).unwrap_or_default();
+    let mut days: Vec<DayStats> = report["days"]
+        .as_object()
+        .map(|days| days.iter().map(|(day, d)| DayStats { day: day.clone(), visitors: d["visitors"].as_u64().unwrap_or(0), hits: d["hits"].as_u64().unwrap_or(0), bytes: d["bytes"].as_u64().unwrap_or(0) }).collect())
+        .unwrap_or_default();
+    days.sort_by(|a, b| b.day.cmp(&a.day));
+    Ok((domain, days))
+}
+
 /// How much disk the site's folder takes, as the agent last measured it (hourly). None until it has.
 pub fn disk_bytes(cx: Cx, d: &Domain) -> Option<u64> {
     let raw = std::fs::read_to_string(cx.app.cfg.status_dir.join("usage.json")).ok()?;

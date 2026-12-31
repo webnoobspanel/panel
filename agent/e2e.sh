@@ -210,6 +210,7 @@ if [ -f /panel ]; then
   check "panel: an alias shows the same site, and the certificate covers it" '[ "$(curl -sk --resolve www.shop-alias.example.org:443:127.0.0.1 https://www.shop-alias.example.org/)" = "from-panel $W" ] && san | grep -q "DNS:www.shop-alias.example.org"'
   api DELETE /domains/$ID/aliases/$AID >/dev/null; agent
   check "panel: a removed alias leaves the vhost and the certificate"       '! grep -q shop-alias /etc/nginx/sites-enabled/webnoobs-$D.conf && ! san | grep -q shop-alias && [ "$(curl -sk --resolve $D:443:127.0.0.1 https://$D/)" = "from-panel $W" ]'
+  check "panel: the statistics count today's visits"                        '[ "$(api GET /domains/$ID/stats | jq -r ".data[0].day")" = "$DAY" ] && [ "$(api GET /domains/$ID/stats | jq -r ".data[0].hits")" -ge 1 ]'
   check "panel: the site's access log arrives"                              'api GET /domains/$ID/logs | jq -r .data.access | grep -q "GET / "'
   check "panel: the dashboard data shows the agent and nginx as running"    '[ "$(api GET /server | jq -r .data.agent.services.nginx)" = active ]'
   BID=$(api POST /domains '{"name":"blog.example.net","php_version":"8.4"}' | jq -r .data.id); agent

@@ -380,10 +380,33 @@ pub fn register(r: &mut Routes) {
     get(r, "/domains/new", new);
     get(r, "/domains/:id/logs", |rq| {
         let (domain, access, error) = domains::logs(rq.cx, &rq.actor(), rq.id("id"))?;
+        let (_, days) = domains::stats(rq.cx, &rq.actor(), domain.id)?;
+        let day_rows: Vec<Html> = days
+            .iter()
+            .map(|d| html!(r#"<tr><td class="mono">{}</td><td class="mono">{}</td><td class="mono">{}</td><td class="mono">{}</td></tr>"#, d.day, d.visitors.to_string(), d.hits.to_string(), crate::sys::format_bytes(d.bytes)))
+            .collect();
+        let visitors = if days.is_empty() {
+            html!(r#"<p class="empty">No visits counted yet.</p>"#)
+        } else {
+            html!(
+                r#"<div class="table-wrap"><table>
+          <thead><tr><th>Day</th><th>Visitors</th><th>Requests</th><th>Data sent</th></tr></thead>
+          <tbody translate="no">
+            {}
+          </tbody>
+        </table></div>"#,
+                day_rows
+            )
+        };
         let block = |log: &str| if log.is_empty() { html!(r#"<p class="empty">Nothing logged yet.</p>"#) } else { html!(r#"<pre class="log" tabindex="0">{}</pre>"#, log) };
         let body = html!(
             r#"
       {}
+      <section class="card" id="visitors">
+        <div class="card-head"><h2>Visitors</h2></div>
+        <p class="muted">The last 30 days. A visitor is one address per day; search engines and other robots count too.</p>
+        {}
+      </section>
       <section class="card">
         <div class="card-head"><h2>Errors</h2></div>
         <p class="muted">The newest lines are at the bottom. Updated every minute.</p>
@@ -394,6 +417,7 @@ pub fn register(r: &mut Routes) {
         {}
       </section>"#,
             domain_head(&domain, "logs", rq.user()),
+            visitors,
             block(&error),
             block(&access)
         );

@@ -28,7 +28,7 @@ cargo test                                                         # unit, end-t
 | SFTP | Per-site SFTP login, password shown once, off by default |
 | Protected folders | A login in front of a folder or the whole site (HTTP basic auth) |
 | Backups | Nightly copy of each site's files and all databases; restore a site's files or a single database from the panel |
-| Logs | The latest lines of each site's access and error log |
+| Logs and statistics | The latest lines of each site's access and error log; visitors, requests and data sent per day for 30 days |
 | Scheduled tasks | Cron jobs per domain, run as the site's own system user |
 | Languages | English and German; follows the browser language, switchable in the footer |
 | Databases | MySQL DB + user per database, username-prefixed. The generated password is shown once |

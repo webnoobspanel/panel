@@ -221,6 +221,11 @@ pub fn routes() -> Router<ApiRoute> {
         ok(json!({ "access": access, "error": error }))
     });
 
+    def!("GET", "/domains/:id/stats", "Visitors, requests and bytes sent per day for the last 30 days, newest first.", false, |c| {
+        let (_, days) = domains::stats(c.cx, c.actor, c.id("id"))?;
+        ok(days.iter().map(|d| json!({ "day": d.day, "visitors": d.visitors, "hits": d.hits, "bytes": d.bytes })).collect())
+    });
+
     // ---- backups ----
     def!("GET", "/domains/:id/backups", "List the days a backup of the site's files exists for.", false, |c| ok(json!(backups::list(c.cx, c.actor, c.id("id"))?.1)));
     def!("POST", "/domains/:id/backups/restore", "Put the site's files back from a backup. Body: day (YYYY-MM-DD).", false, |c| {

@@ -79,6 +79,7 @@ Email the customer the temporary password (they must change it at first sign-in)
 | POST, DELETE | `/domains/:id/sftp` | POST turns SFTP on or replaces the password (`sftp_password`, returned once); DELETE turns it off |
 | GET | `/databases/:id/backups` | Days a nightly dump of the database exists for |
 | POST | `/databases/:id/backups/restore` | `day` (`YYYY-MM-DD`). Replaces the tables in the dump |
+| GET | `/domains/:id/stats` | Per day for the last 30 days, newest first: `day`, `visitors` (one address per day), `hits`, `bytes` |
 | GET | `/domains/:id/logs` | `access`, `error`: the end of the site's nginx logs |
 | GET | `/domains/:id/backups` | Days a nightly backup of the site's files exists for |
 | POST | `/domains/:id/backups/restore` | `day` (`YYYY-MM-DD`). Files only; databases and mail stay |
