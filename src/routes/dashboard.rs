@@ -79,7 +79,7 @@ pub fn register(r: &mut Routes) {
             .collect();
         let cert_notice = (!running_out.is_empty()).then(|| {
             html!(
-                r#"<div class="notice"><div><strong>A certificate you brought runs out within 30 days, or already has.</strong> Nothing renews it: put in a new one, or remove it and the site goes back to Let’s Encrypt.
+                r#"<div class="notice"><div><strong>A site’s own certificate runs out within 30 days, or already has.</strong> Nothing renews it: put in a new one, or remove it and the site goes back to Let’s Encrypt.
         <ul>{}</ul></div></div>"#,
                 running_out
             )
