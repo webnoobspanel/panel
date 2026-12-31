@@ -1224,7 +1224,12 @@ fn a_backup_can_be_copied_into_the_site_folder_to_fetch_it() {
     alice.post(&url, &[("day", "../../etc")]);
     site.login("mallory").post(&url, &[("day", "2026-12-30")]);
     assert!(site.generated("backup").is_empty());
+    // Another site's pending job whose name ends the same way does not block this one.
+    fs::create_dir_all(site.dir.join("generated/backup")).unwrap();
+    fs::write(site.dir.join("generated/backup/1-000001-my-alice-shop.com.json"), "{}").unwrap();
     alice.post(&url, &[("day", "2026-12-30")]);
+    assert_eq!(site.generated("backup").len(), 2);
+    fs::remove_file(site.dir.join("generated/backup/1-000001-my-alice-shop.com.json")).unwrap();
     alice.post(&url, &[("day", "2026-12-30")]); // one at a time
     let jobs = site.generated("backup");
     assert_eq!(jobs.len(), 1);

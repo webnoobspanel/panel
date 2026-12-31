@@ -23,12 +23,12 @@ cargo test                                                         # unit, end-t
 | Area | What you can do |
 |---|---|
 | Domains | Add/remove, aliases (more names for one site), PHP version (8.1–8.4), upload size, PHP memory limit, longest PHP request and error display per site, own error pages, HTTPS + force-redirect, redirect the whole site to another address, suspend (admin), per-customer domain limits. DNS is not managed here (see below) |
-| Mail | Mailboxes with quotas, password reset, automatic reply (out of office), forwards, DKIM key per domain with the DNS records to add |
+| Mail | Mailboxes with quotas and the space each one uses, password reset, automatic reply (out of office), forwards, DKIM key per domain with the DNS records to add |
 | WordPress | One click installs the current WordPress into an empty site, with its database and admin account |
-| Certificates | Let's Encrypt by itself for every HTTPS site, or a certificate of your own per site (checked before it is installed; expiry shown) |
+| Certificates | Let's Encrypt by itself for every HTTPS site, or a certificate of your own per site (checked before it is installed; the panel shows its expiry and the names of the site it does not cover) |
 | SFTP | Per-site SFTP login, password shown once, off by default |
 | Protected folders | A login in front of a folder or the whole site (HTTP basic auth) |
-| Backups | Nightly copy of each site's files and all databases, and a backup of a site or a database on request; restore a site's files or a single database from the panel |
+| Backups | Nightly copy of each site's files and all databases, and a backup of a site or a database on request; restore a site's files or a single database from the panel; copy a backup into the site folder to download it over SFTP |
 | Logs and statistics | The latest lines of each site's access and error log; visitors, requests and data sent per day for 30 days |
 | Scheduled tasks | Cron jobs per domain, run as the site's own system user |
 | Languages | English and German; follows the browser language, switchable in the footer |
@@ -38,6 +38,7 @@ cargo test                                                         # unit, end-t
 | Plans | Per customer: how many domains, mailboxes and databases, and how much web space for all sites together. The dashboard shows the customer what is used |
 | Account | Change password, TOTP 2FA with recovery codes, see and revoke active sessions, API tokens |
 | API | Every action above over JSON, with idempotent creates for billing retries |
+| Server | For admins: state of the services with a restart button, waiting system updates and a pending server restart |
 | Activity | Audit log of every sign-in attempt and change, with IP |
 
 ## Security model

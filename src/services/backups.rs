@@ -46,7 +46,11 @@ pub fn db_restore(cx: Cx, actor: &Actor, id: i64, day: &str) -> Res<Database> {
 
 /// One at a time per site or database: a backup is heavy, and a second request would only repeat the first.
 fn waiting(cx: Cx, name: &str) -> bool {
-    std::fs::read_dir(cx.app.cfg.generated_dir.join("backup")).ok().is_some_and(|dir| dir.flatten().any(|e| e.file_name().to_string_lossy().ends_with(&format!("-{name}.json"))))
+    std::fs::read_dir(cx.app.cfg.generated_dir.join("backup")).ok().is_some_and(|dir| dir.flatten().any(|e| {
+        // <ms>-<seq>-<label>.json, the label being the name or copy-<name>: "shop.com" is not waiting because "my-shop.com" is.
+        let file = e.file_name().to_string_lossy().into_owned();
+        file.splitn(3, '-').nth(2).is_some_and(|label| label == format!("{name}.json") || label == format!("copy-{name}.json"))
+    }))
 }
 
 /// Asks the agent for a dump of the database right now. It becomes today's backup of it.
