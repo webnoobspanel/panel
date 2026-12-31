@@ -46,6 +46,8 @@ from the repository root.
 | `removed/<domain>.json` | Site directory is archived to `/var/lib/webnoobs-agent/archive/` and only then deleted. Skipped if the domain was added again |
 | `<kind>/*.json`, anything else | Handed to the plugin named `<kind>` |
 
+The status folder is readable by root and the panel's group only (it names every customer's sites, mailboxes and databases); the agent sets that at start.
+
 For every site the agent writes `/var/lib/webnoobs-agent/status/<domain>.json`
 (`applied`, or `failed` with the reason). The panel shows it on the domain page
 as "live", "not applied" or "waiting for the agent". Everything root writes

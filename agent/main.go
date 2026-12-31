@@ -44,6 +44,7 @@ type Agent struct {
 	healthAt     time.Time
 	usageAt      time.Time
 	catchAllDone bool
+	statusClosed bool
 
 	logsAt   time.Time
 	bad      map[string]string // input path -> content that already failed, so a broken file is logged once
@@ -129,6 +130,19 @@ func (a *Agent) Pass() {
 	// A failed input is retried hourly: DNS for a certificate may resolve later.
 	if a.bad == nil || time.Since(a.badSince) > time.Hour {
 		a.bad, a.badSince = map[string]string{}, time.Now()
+	}
+	// What the agent reports names every customer's sites, mailboxes and databases: for the panel only.
+	// Without the panel's group the folder stays as it is, or the panel could not read it either.
+	if !a.statusClosed {
+		a.statusClosed = true
+		// 0755 here: the folders above stay open, and so does this one if the next step fails.
+		if err := os.MkdirAll(a.StatusDir, 0o755); err != nil {
+			log.Printf("status: %v", err)
+		} else if _, err := run("", "chown", "root:"+a.PanelUser, a.StatusDir); err != nil {
+			log.Printf("status: %v (%s stays readable for every account on the server)", err, a.StatusDir)
+		} else {
+			os.Chmod(a.StatusDir, 0o750)
+		}
 	}
 	a.syncNginx()
 	a.syncCron()

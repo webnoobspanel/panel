@@ -137,6 +137,7 @@ for i in 1 2 3 4 5 6 7 8 9 10; do grep -qs to-the-mailbox /var/vmail/example.com
 check "mail to the mailbox is delivered into its Maildir"                 'grep -l "Subject: to-the-mailbox" /var/vmail/example.com/info/Maildir/new/*'
 agent
 check "the hourly report holds the mailbox's size and the waiting updates"   'jq -e ".mail_kb[\"info@example.com\"] > 0 and .updates >= 0 and .reboot_required == false" /var/lib/webnoobs-agent/status/usage.json'
+check "the agent's reports are for the panel only, not for a site's account"  '! su -s /bin/sh $U -c "cat /var/lib/webnoobs-agent/status/usage.json" && su -s /bin/sh webnoobs -c "cat /var/lib/webnoobs-agent/status/usage.json" >/dev/null'
 check "the hourly report holds the size of the database"                    'jq -e ".db_kb.alice_shop > 0" /var/lib/webnoobs-agent/status/usage.json'
 printf '%s\n' '{"action":"autoreply","address":"info@example.com","subject":"Away \"for now\"","text":"Back on Monday.\nBye"}' > $G/mail/9-000001-autoreply.json
 agent

@@ -414,6 +414,27 @@ func TestPlugins(t *testing.T) {
 // What the stand-in for sshd -T prints.
 var sshdSettings string
 
+func TestStatusFolderIsForThePanelOnly(t *testing.T) {
+	a, calls := setup(t, nil)
+	a.Pass()
+	a.Pass()
+	n := 0
+	for _, c := range *calls {
+		if c == "chown root:webnoobs "+a.StatusDir {
+			n++
+		}
+	}
+	if st, _ := os.Stat(a.StatusDir); n != 1 || (runtime.GOOS != "windows" && st.Mode().Perm() != 0o750) {
+		t.Errorf("handed over %d times, mode %v", n, st.Mode().Perm())
+	}
+	// No such group: the folder is left open rather than closed to the panel too.
+	b, _ := setup(t, map[string]error{"chown root:webnoobs": errors.New("invalid group")})
+	b.Pass()
+	if st, _ := os.Stat(b.StatusDir); runtime.GOOS != "windows" && st.Mode().Perm() == 0o750 {
+		t.Error("closed although the panel's group could not be set")
+	}
+}
+
 func TestSshdOpen(t *testing.T) {
 	for settings, open := range map[string]bool{
 		"port 22\nauthorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2\n": true,
