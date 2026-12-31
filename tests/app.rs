@@ -270,6 +270,12 @@ fn file_manager_traversal_is_refused_normal_edits_work() {
     assert!(jobs.len() == 1 && jobs[0].1.contains(r#""domain":"alice-shop.com""#) && jobs[0].1.contains(r#""path":"static/site.ZIP""#), "{jobs:?}");
     std::fs::remove_file(docroot.join("static/site.ZIP")).unwrap();
     // Copy: a file, under a free name in its own folder.
+    // A folder holding only folders offers nothing to copy.
+    alice.post(&format!("/domains/{id}/files/mkdir"), &[("dir", ""), ("name", "outer")]);
+    alice.post(&format!("/domains/{id}/files/mkdir"), &[("dir", "outer"), ("name", "inner")]);
+    let outer = alice.get(&format!("/domains/{id}/files?path=outer")).text;
+    assert!(outer.contains("<h2>Rename</h2>") && !outer.contains("Copy a file"));
+    alice.post(&format!("/domains/{id}/files/delete"), &[("path", "outer")]);
     let mut cp = |path: &str, name: &str| alice.post(&format!("/domains/{id}/files/copy"), &[("path", path), ("name", name)]);
     cp("static/main.css", "main.css.bak");
     assert_eq!(std::fs::read(docroot.join("static/main.css.bak")).unwrap(), std::fs::read(docroot.join("static/main.css")).unwrap());

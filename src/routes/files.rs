@@ -127,16 +127,7 @@ pub fn register(r: &mut Routes) {
         </div>
         <div class="actions"><button class="button secondary" type="submit">Rename</button></div>
       </form>
-      <form method="post" action="{}/copy" class="card form">
-        {}
-        <h2>Copy a file</h2>
-        <div class="grid">
-          <label>File <select name="path" class="mono">{}</select></label>
-          <label>Name of the copy <input name="name" required maxlength="255" class="mono" spellcheck="false">
-            <small>The copy lands in the same folder.</small></label>
-        </div>
-        <div class="actions"><button class="button secondary" type="submit">Copy</button></div>
-      </form>
+      {}
       {}
       <form method="post" action="{}/move" class="card form">
         {}
@@ -151,9 +142,21 @@ pub fn register(r: &mut Routes) {
                     base,
                     csrf_field(rq),
                     options.clone(),
-                    base,
-                    csrf_field(rq),
-                    file_options,
+                    (!file_options.is_empty()).then(|| html!(
+                        r#"<form method="post" action="{}/copy" class="card form">
+        {}
+        <h2>Copy a file</h2>
+        <div class="grid">
+          <label>File <select name="path" class="mono">{}</select></label>
+          <label>Name of the copy <input name="name" required maxlength="255" class="mono" spellcheck="false">
+            <small>The copy lands in the same folder.</small></label>
+        </div>
+        <div class="actions"><button class="button secondary" type="submit">Copy</button></div>
+      </form>"#,
+                        base,
+                        csrf_field(rq),
+                        file_options
+                    )),
                     (!archives.is_empty()).then(|| html!(
                         r#"<form method="post" action="{}/extract" class="card form">
         {}
