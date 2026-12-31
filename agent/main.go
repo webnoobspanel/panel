@@ -102,6 +102,14 @@ func main() {
 }
 
 func (a *Agent) Pass() {
+	// The panel's folders are read, renamed in and deleted from as root: none of them may be a link to elsewhere.
+	entries, _ := os.ReadDir(a.Generated)
+	for _, e := range entries {
+		if e.Type()&os.ModeSymlink != 0 {
+			log.Printf("%s is a link: nothing is applied until it is removed", filepath.Join(a.Generated, e.Name()))
+			return
+		}
+	}
 	// A failed input is retried hourly: DNS for a certificate may resolve later.
 	if a.bad == nil || time.Since(a.badSince) > time.Hour {
 		a.bad, a.badSince = map[string]string{}, time.Now()

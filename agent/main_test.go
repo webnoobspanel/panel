@@ -398,6 +398,21 @@ func TestPlugins(t *testing.T) {
 	}
 }
 
+func TestPassRefusesLinkedFolders(t *testing.T) {
+	a, calls := setup(t, nil)
+	elsewhere := t.TempDir()
+	put(t, filepath.Join(elsewhere, "example.com.json"), []byte("{}"))
+	os.MkdirAll(a.Generated, 0o755)
+	if err := os.Symlink(elsewhere, filepath.Join(a.Generated, "removed")); err != nil {
+		t.Skip(err) // needs a privilege on Windows
+	}
+	put(t, filepath.Join(a.Generated, "nginx", "example.com.conf"), golden(t, "plain.conf"))
+	a.Pass()
+	if !exists(filepath.Join(elsewhere, "example.com.json")) || len(*calls) != 0 {
+		t.Fatalf("worked although a folder is a link: %v", *calls)
+	}
+}
+
 func TestSiteUser(t *testing.T) {
 	a, calls := setup(t, map[string]error{"id -u": errors.New("no such user")})
 	put(t, filepath.Join(a.Generated, "nginx", "example.com.conf"), golden(t, "plain.conf"))
