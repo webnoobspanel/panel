@@ -532,6 +532,12 @@ func TestCron(t *testing.T) {
 	if files, _ := os.ReadDir(a.CronDir); len(files) != 1 {
 		t.Errorf("expected exactly one cron file, got %d", len(files))
 	}
+	// Closed to other accounts, also a file from before that was the rule.
+	os.Chmod(tab, 0o644)
+	a.Pass()
+	if st, _ := os.Stat(tab); runtime.GOOS != "windows" && st.Mode().Perm() != 0o600 {
+		t.Errorf("cron file is %v", st.Mode().Perm())
+	}
 
 	// Anything that could smuggle in a second line or another user takes the whole file down.
 	for _, bad := range []string{
@@ -944,6 +950,9 @@ func TestPublishLogs(t *testing.T) {
 	}
 	if st, _ := os.Stat(dir); runtime.GOOS != "windows" && st.Mode().Perm() != 0o750 {
 		t.Errorf("log folder is %v", st.Mode().Perm())
+	}
+	if st, _ := os.Stat(filepath.Join(a.NginxLogs, "wn-example.com.access.log")); runtime.GOOS != "windows" && st.Mode().Perm() != 0o640 {
+		t.Errorf("nginx's own log is %v", st.Mode().Perm())
 	}
 	put(t, filepath.Join(a.NginxLogs, "wn-example.com.error.log"), []byte("[error] boom\n[error] again\n"))
 	a.publishLogs(now.Add(30 * time.Second))

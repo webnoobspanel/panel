@@ -333,6 +333,9 @@ func (a *Agent) publishLogs(now time.Time) {
 			continue
 		}
 		for _, kind := range []string{"access", "error"} {
+			// nginx creates its logs readable by everyone: visitors of one site are not for another site's account.
+			// shortcut: a new log stays open until this runs (up to a minute), close /var/log/nginx itself if that matters.
+			os.Chmod(filepath.Join(a.NginxLogs, "wn-"+name+"."+kind+".log"), 0o640)
 			data := tail(filepath.Join(a.NginxLogs, "wn-"+name+"."+kind+".log"), 64<<10)
 			dst := filepath.Join(dir, name+"."+kind+".log")
 			if old, err := os.ReadFile(dst); (err == nil && bytes.Equal(old, data)) || (err != nil && len(data) == 0) {
@@ -1597,10 +1600,12 @@ func (a *Agent) syncCron() {
 			continue
 		}
 		delete(a.bad, f)
+		// A customer's commands are nobody else's to read; cron itself reads as root.
 		if old, _ := os.ReadFile(dst); string(old) == tab {
+			os.Chmod(dst, 0o600) // files written before this was the rule
 			continue
 		}
-		if err := writeAtomic(dst, []byte(tab), 0o644); err != nil {
+		if err := writeAtomic(dst, []byte(tab), 0o600); err != nil {
 			log.Printf("cron: %v", err)
 			continue
 		}

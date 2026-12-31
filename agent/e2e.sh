@@ -172,6 +172,7 @@ else
   echo "skip backup and restore (before 03:00)"; agent
 fi
 check "the visit shows up in the published access log"                    'grep -q "GET / " $S/logs/example.com.access.log'
+check "nginx's own logs and the scheduled tasks are closed to other accounts" '! su -s /bin/sh $O -c "cat /var/log/nginx/wn-example.com.access.log /etc/cron.d/$U" && [ -s /var/log/nginx/wn-example.com.access.log ]'
 check "published logs are closed to other accounts"                       '! su -s /bin/sh $O -c "cat $S/logs/example.com.access.log" && su -s /bin/sh webnoobs -c "cat $S/logs/example.com.access.log"'
 
 # HTTPS with a forced redirect, changed limits; a removed site disappears.
